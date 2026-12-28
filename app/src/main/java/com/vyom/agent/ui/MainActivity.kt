@@ -16,6 +16,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.LayoutInflater
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -62,7 +63,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var isListening = false
+    private var isSpeaking = false
     private var pulseAnimator: ObjectAnimator? = null
+    private var waveAnimators: List<ObjectAnimator> = emptyList()
+    private var shouldResetToHome = false
+    private var skipNextHomeReset = false
 
     private val runtimePermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -88,6 +93,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setupPlanner()
         setupSettings()
         refreshEngineBadge()
+        showHomeTab()
 
         appendMessage(
             ChatMessage(
@@ -103,7 +109,34 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getStringExtra(VyomWidgetProvider.EXTRA_OPEN_TAB) != VyomWidgetProvider.TAB_PLANNER) {
+            showHomeTab()
+        }
         handleLaunchIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val openedPlanner = intent?.getStringExtra(VyomWidgetProvider.EXTRA_OPEN_TAB) == VyomWidgetProvider.TAB_PLANNER
+        if (shouldResetToHome && !openedPlanner) {
+            showHomeTab()
+        }
+        shouldResetToHome = false
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!skipNextHomeReset) {
+            shouldResetToHome = true
+        }
+        skipNextHomeReset = false
+    }
+
+    private fun showHomeTab() {
+        binding.bottomNav.selectedItemId = R.id.nav_agent
+        binding.tabAgent.visibility = View.VISIBLE
+        binding.tabPlanner.visibility = View.GONE
+        binding.tabSettings.visibility = View.GONE
     }
 
     private fun handleLaunchIntent(intent: Intent?) {
@@ -111,7 +144,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             binding.bottomNav.selectedItemId = R.id.nav_planner
             refreshPlannerLists()
         } else if (intent?.action == Intent.ACTION_VOICE_COMMAND) {
-            binding.bottomNav.selectedItemId = R.id.nav_agent
+            showHomeTab()
             startVoiceListening()
         }
     }
@@ -180,16 +213,55 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.14f, 1f),
             PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.14f, 1f)
         ).apply {
-            duration = 1000
+            duration = 950
             repeatCount = ObjectAnimator.INFINITE
         }
 
+        val bars = listOf(
+            binding.waveBar1, binding.waveBar2, binding.waveBar3,
+            binding.waveBar4, binding.waveBar5, binding.waveBar6, binding.waveBar7
+        )
+        waveAnimators = bars.mapIndexed { idx, bar ->
+            val maxScale = if (idx == 3) 1.0f else if (idx == 2 || idx == 4) 1.15f else 1.25f
+            val minScale = 0.25f
+            ObjectAnimator.ofFloat(bar, View.SCALE_Y, minScale, maxScale, minScale).apply {
+                duration = 520L + (idx % 4) * 110L
+                startDelay = idx * 70L
+                repeatCount = ObjectAnimator.INFINITE
+            }
+        }
+
         binding.btnVoiceOrb.setOnClickListener {
-            if (isListening) stopVoiceListening() else startVoiceListening()
+            when {
+                isSpeaking -> {
+                    tts?.stop()
+                    setSpeakingUi(false)
+                }
+                isListening -> stopVoiceListening()
+                else -> startVoiceListening()
+            }
         }
     }
 
+    private fun startWaveAnimation() {
+        binding.speakingWaveContainer.visibility = View.VISIBLE
+        waveAnimators.forEach { if (!it.isRunning) it.start() }
+    }
+
+    private fun stopWaveAnimation() {
+        waveAnimators.forEach { it.cancel() }
+        binding.speakingWaveContainer.visibility = View.INVISIBLE
+        listOf(
+            binding.waveBar1, binding.waveBar2, binding.waveBar3,
+            binding.waveBar4, binding.waveBar5, binding.waveBar6, binding.waveBar7
+        ).forEach { it.scaleY = 1f }
+    }
+
     private fun startVoiceListening() {
+        if (isSpeaking) {
+            tts?.stop()
+            setSpeakingUi(false)
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -209,7 +281,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     setListeningUi(true, getString(R.string.listening))
                 }
                 override fun onBeginningOfSpeech() = Unit
-                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (isListening) {
+                        val norm = ((rmsdB + 2f) / 10f).coerceIn(0.25f, 1.35f)
+                        binding.waveBar4.scaleY = norm
+                        binding.waveBar3.scaleY = (norm * 0.85f).coerceAtLeast(0.25f)
+                        binding.waveBar5.scaleY = (norm * 0.85f).coerceAtLeast(0.25f)
+                    }
+                }
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEndOfSpeech() {
                     setListeningUi(false, "Thinking…")
@@ -250,14 +329,44 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun setListeningUi(active: Boolean, status: String) {
         isListening = active
+        if (isSpeaking && !active) return
         binding.tvVoiceStatus.text = status
+        binding.tvVoiceStatus.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (active) R.color.vyom_success else R.color.vyom_text_muted
+            )
+        )
         binding.btnVoiceOrb.setBackgroundResource(
             if (active) R.drawable.bg_voice_orb_active else R.drawable.bg_voice_orb
         )
-        if (active) pulseAnimator?.start() else {
+        if (active) {
+            pulseAnimator?.start()
+            startWaveAnimation()
+        } else {
             pulseAnimator?.cancel()
             binding.btnVoiceOrb.scaleX = 1f
             binding.btnVoiceOrb.scaleY = 1f
+            stopWaveAnimation()
+        }
+    }
+
+    private fun setSpeakingUi(active: Boolean) {
+        isSpeaking = active
+        if (active) {
+            binding.tvVoiceStatus.text = "Vyom bol raha hai… (tap orb to stop)"
+            binding.tvVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.vyom_accent))
+            binding.btnVoiceOrb.setBackgroundResource(R.drawable.bg_voice_orb_speaking)
+            pulseAnimator?.start()
+            startWaveAnimation()
+        } else if (!isListening) {
+            binding.tvVoiceStatus.text = getString(R.string.tap_to_speak)
+            binding.tvVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.vyom_text_muted))
+            binding.btnVoiceOrb.setBackgroundResource(R.drawable.bg_voice_orb)
+            pulseAnimator?.cancel()
+            binding.btnVoiceOrb.scaleX = 1f
+            binding.btnVoiceOrb.scaleY = 1f
+            stopWaveAnimation()
         }
     }
 
@@ -525,15 +634,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
-        binding.btnPermRuntime.setOnClickListener { requestAllRuntimePermissions() }
+        binding.btnPermRuntime.setOnClickListener {
+            skipNextHomeReset = true
+            requestAllRuntimePermissions()
+        }
         binding.btnPermAccessibility.setOnClickListener {
+            skipNextHomeReset = true
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         binding.btnPermWriteSettings.setOnClickListener {
+            skipNextHomeReset = true
             val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))
             startActivity(intent)
         }
         binding.btnPermDnd.setOnClickListener {
+            skipNextHomeReset = true
             startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
         }
     }
@@ -598,6 +713,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
+        if (ttsReady) {
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    runOnUiThread { setSpeakingUi(true) }
+                }
+                override fun onDone(utteranceId: String?) {
+                    runOnUiThread { setSpeakingUi(false) }
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    runOnUiThread { setSpeakingUi(false) }
+                }
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    runOnUiThread { setSpeakingUi(false) }
+                }
+            })
+        }
     }
 
     private fun speak(text: String, lang: DetectedLanguage) {
@@ -608,7 +740,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         tts?.language = locale
         val short = if (text.length > 260) text.take(260) else text
-        tts?.speak(short, TextToSpeech.QUEUE_FLUSH, null, "vyom_tts")
+        val utteranceId = "vyom_tts_${System.currentTimeMillis()}"
+        tts?.speak(short, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
     override fun onDestroy() {
@@ -616,5 +749,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         speechRecognizer?.destroy()
         tts?.shutdown()
         pulseAnimator?.cancel()
+        waveAnimators.forEach { it.cancel() }
     }
 }
