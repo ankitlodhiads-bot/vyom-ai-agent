@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.Vyom" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/vyom_primary</item>
+        <item name="colorOnPrimary">#071024</item>
+        <item name="colorSecondary">@color/vyom_accent</item>
+        <item name="android:windowBackground">@color/vyom_bg</item>
+        <item name="android:statusBarColor">@color/vyom_bg</item>
+        <item name="android:navigationBarColor">@color/vyom_surface</item>
+        <item name="colorSurface">@color/vyom_surface</item>
+        <item name="colorOnSurface">@color/vyom_text</item>
+    </style>
+</resources>

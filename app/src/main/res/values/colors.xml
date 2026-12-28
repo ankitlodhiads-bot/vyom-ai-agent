@@ -1,0 +1,15 @@
+<resources>
+    <color name="vyom_bg">#0A0E17</color>
+    <color name="vyom_surface">#121926</color>
+    <color name="vyom_surface_elevated">#1A2333</color>
+    <color name="vyom_border">#263349</color>
+    <color name="vyom_primary">#6C8CFF</color>
+    <color name="vyom_primary_dark">#4A64D6</color>
+    <color name="vyom_accent">#22D3EE</color>
+    <color name="vyom_success">#34D399</color>
+    <color name="vyom_warning">#FBBF24</color>
+    <color name="vyom_error">#F87171</color>
+    <color name="vyom_text">#EEF2FF</color>
+    <color name="vyom_text_muted">#94A3B8</color>
+    <color name="vyom_user_bubble">#253668</color>
+</resources>

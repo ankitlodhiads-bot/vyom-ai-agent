@@ -1,0 +1,608 @@
+package com.vyom.agent.core
+
+import com.vyom.agent.model.AgentAction
+import com.vyom.agent.model.LanguageMode
+import com.vyom.agent.model.ParsedCommand
+import com.vyom.agent.model.ScrollDirection
+import com.vyom.agent.model.SettingAction
+import com.vyom.agent.model.SettingType
+
+object LocalCommandParser {
+
+    fun parse(rawInput: String, preferredMode: LanguageMode = LanguageMode.AUTO): ParsedCommand {
+        val original = rawInput.trim()
+        val lang = LanguageDetector.detect(original, preferredMode)
+        if (original.isEmpty()) {
+            return ParsedCommand(AgentAction.Unknown(original), lang)
+        }
+
+        // Normalize common punctuation & wake word prefix ("vyom", "hey vyom", "व्योम", "सुनो व्योम")
+        val cleaned = original
+            .replace(Regex("^(hey|hi|hello|ok|okay|suno|सुनो|अरे|are)?\\s*(vyom|व्योम)[,:!।\\s]*", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifEmpty { original }
+
+        val lower = cleaned.lowercase().replace(Regex("\\s+"), " ").trim()
+
+        // 1. Greetings / Identity
+        if (matchesGreeting(lower)) {
+            val reply = LanguageDetector.pick(
+                lang,
+                en = "Hi! I'm Vyom, your personal AI agent. Tell me to call someone, control phone settings, open apps, scroll, manage habits/tasks, check maps, or research anything.",
+                hi = "नमस्ते! मैं व्योम हूँ, आपका पर्सनल एआई एजेंट। आप मुझे कॉल करने, फ़ोन सेटिंग बदलने, ऐप खोलने/स्क्रॉल करने, हैबिट/टास्क, मैप या रिसर्च के लिए कह सकते हैं।",
+                hinglish = "Hello! Main Vyom hoon, aapka personal AI agent. Bol ke kuch bhi karwao — call, settings, apps open/close/scroll, habits, tasks, calendar, maps ya research!"
+            )
+            return ParsedCommand(AgentAction.Chat(reply), lang, reply)
+        }
+
+        // 2. Phone Calls & Contacts (EN / HI / Hinglish)
+        parseCall(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 3. SMS / Message
+        parseSms(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 4. Navigation / Close App / Scroll / Tap / Type
+        parseNavigationOrGesture(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 5. Alarm & Timer
+        parseAlarmOrTimer(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 6. Calendar events
+        parseCalendar(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 7. Habits
+        parseHabits(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 8. Tasks / To-Do
+        parseTasks(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 9. Phone Settings (Wi-Fi, Bluetooth, Torch, Brightness, Volume, DND, Dark Mode, etc.)
+        parseSetting(lower)?.let { return ParsedCommand(it, lang) }
+
+        // 10. Maps & Navigation
+        parseMap(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 11. Research / Q&A
+        parseResearch(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 12. Browse / Search / YouTube
+        parseBrowse(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 13. Open App (last so specific phrases match first)
+        parseOpenApp(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        return ParsedCommand(AgentAction.Unknown(cleaned), lang)
+    }
+
+    private fun matchesGreeting(lower: String): Boolean {
+        val exact = setOf(
+            "hi", "hello", "hey", "namaste", "नमस्ते", "हेलो", "हाय",
+            "who are you", "tum kaun ho", "aap kaun ho", "तुम कौन हो", "आप कौन हो",
+            "what can you do", "kya kar sakte ho", "तुम क्या कर सकते हो", "help", "madad"
+        )
+        return lower in exact
+    }
+
+    private fun parseCall(original: String, lower: String): AgentAction? {
+        val speakerOn = lower.contains("speaker") || lower.contains("स्पीकर") || lower.contains("loudspeaker")
+
+        // Search contact
+        Regex("^(search|find)\\s+contact\\s+(.+)$").find(lower)?.let {
+            return AgentAction.SearchContact(it.groupValues[2].trim())
+        }
+        Regex("^(.+?)\\s+(ka|ki)?\\s*number\\s+(dikhao|batao|dhundo|find)$").find(lower)?.let {
+            return AgentAction.SearchContact(it.groupValues[1].trim())
+        }
+        Regex("^(.+?)\\s+का\\s+नंबर\\s+(दिखाओ|बताओ|ढूंढो)$").find(original)?.let {
+            return AgentAction.SearchContact(it.groupValues[1].trim())
+        }
+
+        // Hinglish: "Rahul ko call karo", "mummy ko phone lagao", "bhai ko call mila do"
+        val hinglishCall = Regex("^(.+?)\\s+ko\\s+(?:call|phone|ring|dial)(?:\\s+(?:karo|kar\\s*do|kardo|lagao|laga\\s*do|lagado|milao|mila\\s*do))?(?:\\s+(?:on|par)\\s+speaker)?$").find(lower)
+        if (hinglishCall != null) {
+            val target = cleanCallTarget(hinglishCall.groupValues[1])
+            if (target.isNotBlank()) return AgentAction.CallContact(target, speakerOn)
+        }
+
+        // Devanagari Hindi: "मम्मी को कॉल करो", "राहुल को फोन लगाओ"
+        val hindiCall = Regex("^(.+?)\\s+को\\s+(?:कॉल|फोन|फ़ोन|डायल)(?:\\s+(?:करो|लगाओ|मिलाओ|कर\\s*दो|लगा\\s*दो))?(?:\\s+स्पीकर\\s*(?:पर|पे))?$").find(original)
+        if (hindiCall != null) {
+            val target = cleanCallTarget(hindiCall.groupValues[1])
+            if (target.isNotBlank()) return AgentAction.CallContact(target, speakerOn)
+        }
+
+        // English: "call Rahul", "dial 9876543210", "phone mom on speaker"
+        val englishCall = Regex("^(?:call|dial|phone|ring|make a call to|call karo|call lagao)\\s+(.+)$").find(lower)
+        if (englishCall != null) {
+            val target = cleanCallTarget(englishCall.groupValues[1])
+            if (target.isNotBlank()) return AgentAction.CallContact(target, speakerOn)
+        }
+
+        // Hindi prefix: "कॉल करो राहुल को"
+        val hindiPrefix = Regex("^(?:कॉल|फोन|फ़ोन|डायल)(?:\\s+(?:करो|लगाओ))?\\s+(.+?)(?:\\s+को)?$").find(original)
+        if (hindiPrefix != null) {
+            val target = cleanCallTarget(hindiPrefix.groupValues[1])
+            if (target.isNotBlank()) return AgentAction.CallContact(target, speakerOn)
+        }
+
+        return null
+    }
+
+    private fun cleanCallTarget(raw: String): String {
+        return raw
+            .replace(Regex("\\s+(on|par|pe|in)\\s+(loud)?speaker.*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+(करो|लगाओ|मिलाओ|karo|lagao|ko|को)$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^(to|ko|को)\\s+", RegexOption.IGNORE_CASE), "")
+            .trim()
+    }
+
+    private fun parseSms(original: String, lower: String): AgentAction? {
+        Regex("^(?:send\\s+)?(?:sms|message|text)\\s+([a-zA-Z0-9 +]+?)\\s+(?:saying|that|:)\\s+(.+)$").find(original)?.let {
+            return AgentAction.SendSms(it.groupValues[1].trim(), it.groupValues[2].trim())
+        }
+        Regex("^(.+?)\\s+ko\\s+(?:message|sms)\\s+(?:bhejo|send\\s+karo|karo)\\s+(.+)$").find(lower)?.let {
+            return AgentAction.SendSms(it.groupValues[1].trim(), it.groupValues[2].trim())
+        }
+        Regex("^(.+?)\\s+को\\s+(?:मैसेज|संदेश)\\s+(?:भेजो|करो)\\s+(.+)$").find(original)?.let {
+            return AgentAction.SendSms(it.groupValues[1].trim(), it.groupValues[2].trim())
+        }
+        return null
+    }
+
+    private fun parseNavigationOrGesture(original: String, lower: String): AgentAction? {
+        // Scroll commands
+        if (lower.contains("scroll down") || lower.contains("niche scroll") || lower.contains("neeche scroll") ||
+            lower.contains("niche jao") || lower.contains("neeche jao") || lower == "niche" || lower == "neeche" ||
+            original.contains("नीचे स्क्रॉल") || original.contains("नीचे जाओ") || lower.contains("scroll niche") ||
+            lower.contains("scroll neeche") || lower.contains("page down")
+        ) {
+            val amount = if (lower.contains("fast") || lower.contains("zyada") || lower.contains("bahut")) 3 else 1
+            return AgentAction.Scroll(ScrollDirection.DOWN, amount)
+        }
+        if (lower.contains("scroll up") || lower.contains("upar scroll") || lower.contains("upar jao") ||
+            lower == "upar" || original.contains("ऊपर स्क्रॉल") || original.contains("ऊपर जाओ") ||
+            lower.contains("scroll upar") || lower.contains("page up")
+        ) {
+            val amount = if (lower.contains("fast") || lower.contains("zyada") || lower.contains("bahut")) 3 else 1
+            return AgentAction.Scroll(ScrollDirection.UP, amount)
+        }
+        if (lower.contains("scroll left") || lower.contains("swipe left") || lower.contains("baaye") || original.contains("बाएं")) {
+            return AgentAction.Scroll(ScrollDirection.LEFT, 1)
+        }
+        if (lower.contains("scroll right") || lower.contains("swipe right") || lower.contains("daaye") || original.contains("दाएं")) {
+            return AgentAction.Scroll(ScrollDirection.RIGHT, 1)
+        }
+
+        // Tap / Click text
+        Regex("^(?:tap|click|press|daba|dabao|क्लिक करो|टैप करो)(?:\\s+on)?\\s+(.+)$", RegexOption.IGNORE_CASE).find(original)?.let {
+            return AgentAction.TapText(it.groupValues[1].trim())
+        }
+
+        // Type text
+        Regex("^(?:type|likho|write|टाइप करो|लिखो)\\s+(.+)$", RegexOption.IGNORE_CASE).find(original)?.let {
+            return AgentAction.TypeText(it.groupValues[1].trim())
+        }
+
+        // Close app
+        if (Regex("^(close(\\s+this)?\\s+app|close\\s+it|exit\\s+app|app\\s+band(\\s+karo|\\s+kar\\s*do)?|band\\s+karo|ise\\s+band\\s+karo|ऐप\\s+बंद(\\s+करो)?|बंद\\s+करो)$").matches(lower) ||
+            Regex("^(.+?)\\s+(?:band\\s+karo|close\\s+karo|बंद\\s+करो)$").matches(original) && !isKnownSettingPhrase(lower)
+        ) {
+            if (!isKnownSettingPhrase(lower)) return AgentAction.CloseApp
+        }
+
+        // Home
+        if (lower in setOf("home", "go home", "home screen", "ghar jao", "ghar", "home jao", "होम", "घर जाओ", "होम स्क्रीन")) {
+            return AgentAction.GoHome
+        }
+        // Back
+        if (lower in setOf("back", "go back", "piche", "piche jao", "peeche jao", "wapas", "waapas", "वापस", "पीछे", "पीछे जाओ")) {
+            return AgentAction.GoBack
+        }
+        // Recents
+        if (lower in setOf("recents", "recent apps", "open recents", "app switcher", "recent kholo", "रीसेंट", "रीसेंट ऐप्स")) {
+            return AgentAction.OpenRecents
+        }
+        // Notifications
+        if (lower.contains("open notification") || lower.contains("show notification") || lower.contains("notification kholo") ||
+            lower.contains("notifications dikhao") || original.contains("नोटिफिकेशन खोलो") || original.contains("नोटिफिकेशन दिखाओ")
+        ) {
+            return AgentAction.OpenNotifications
+        }
+        // Quick Settings panel
+        if (lower.contains("quick settings") || lower.contains("control center") || lower.contains("notification shade")) {
+            return AgentAction.OpenQuickSettings
+        }
+        // Screenshot
+        if (lower.contains("screenshot") || lower.contains("screen shot") || original.contains("स्क्रीनशॉट")) {
+            return AgentAction.TakeScreenshot
+        }
+        // Lock screen
+        if (lower in setOf("lock phone", "lock screen", "phone lock karo", "screen lock karo", "फोन लॉक करो", "स्क्रीन लॉक करो")) {
+            return AgentAction.LockScreen
+        }
+
+        return null
+    }
+
+    private fun parseAlarmOrTimer(original: String, lower: String): AgentAction? {
+        // Timer: "set timer for 5 minutes", "10 minute ka timer lagao", "30 second timer"
+        if (lower.contains("timer") || original.contains("टाइमर")) {
+            val secMatch = Regex("(\\d+)\\s*(second|sec|seconds|सेकंड)").find(lower)
+            val minMatch = Regex("(\\d+)\\s*(minute|min|minutes|मिनट)").find(lower)
+            val hrMatch = Regex("(\\d+)\\s*(hour|hr|hours|ghanta|ghante|घंटा|घंटे)").find(lower)
+            val totalSeconds = (secMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0) +
+                (minMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0) * 60 +
+                (hrMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0) * 3600
+            if (totalSeconds > 0) {
+                return AgentAction.SetTimer(totalSeconds, "Vyom Timer")
+            }
+        }
+
+        // Alarm: "set alarm for 6:30 am", "subah 7 baje alarm lagao", "सुबह 6:30 बजे अलार्म लगाओ"
+        if (lower.contains("alarm") || lower.contains("wake me") || original.contains("अलार्म") || original.contains("जगाना")) {
+            val time = extractTime(lower)
+            if (time != null) {
+                return AgentAction.SetAlarm(time.first, time.second, "Vyom Alarm")
+            }
+        }
+        return null
+    }
+
+    private fun parseCalendar(original: String, lower: String): AgentAction? {
+        if (lower in setOf("show calendar", "my calendar", "today schedule", "aaj ka schedule", "calendar dikhao", "कैलेंडर दिखाओ", "आज का शेड्यूल")) {
+            return AgentAction.ListCalendarEvents
+        }
+
+        val hasCalendarCue = lower.contains("calendar") || lower.contains("schedule") || lower.contains("meeting") ||
+            lower.contains("appointment") || lower.contains("event") || lower.contains("remind me") ||
+            original.contains("कैलेंडर") || original.contains("मीटिंग") || original.contains("इवेंट") || original.contains("अपॉइंटमेंट")
+
+        if (hasCalendarCue && !lower.startsWith("open calendar") && lower != "calendar kholo" && !original.contains("कैलेंडर खोलो")) {
+            val dayOffset = when {
+                lower.contains("tomorrow") || lower.contains("kal") || original.contains("कल") -> 1
+                lower.contains("parso") || lower.contains("day after") || original.contains("परसों") -> 2
+                else -> 0
+            }
+            val time = extractTime(lower)
+            val title = original
+                .replace(Regex("(add to calendar|schedule|create event|set meeting|add event|calendar me add karo|calendar mein jodo|add karo|lagao|banao|कैलेंडर में जोड़ो|कैलेंडर में ऐड करो)", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\b(today|tomorrow|kal|parso|aaj|subah|shaam|raat|morning|evening|night|at|on|for|baje|am|pm|a\\.m\\.|p\\.m\\.)\\b", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\b\\d{1,2}(:\\d{2})?\\b"), "")
+                .replace(Regex("(आज|कल|परसों|सुबह|शाम|रात|बजे)"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifEmpty { "Meeting" }
+            return AgentAction.AddCalendarEvent(
+                title = title,
+                hour = time?.first,
+                minute = time?.second ?: 0,
+                dayOffset = dayOffset
+            )
+        }
+        return null
+    }
+
+    private fun parseHabits(original: String, lower: String): AgentAction? {
+        if (lower.contains("habit") || original.contains("हैबिट") || original.contains("आदत")) {
+            if (lower.contains("list") || lower.contains("show") || lower.contains("my habit") ||
+                lower.contains("dikhao") || lower.contains("batao") || original.contains("दिखाओ") || original.contains("बताओ")
+            ) {
+                return AgentAction.ListHabits
+            }
+            if (lower.contains("complete") || lower.contains("done") || lower.contains("finish") ||
+                lower.contains("check") || lower.contains("ho gaya") || lower.contains("poora") || original.contains("पूरा")
+            ) {
+                val title = original
+                    .replace(Regex("(mark|complete|done|finished|check off|habit|ho gaya|kar liya|poora|complete karo|हैबिट|आदत|पूरा|हो गया)", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                if (title.isNotBlank()) return AgentAction.CompleteHabit(title)
+            }
+            val title = original
+                .replace(Regex("\\b(add|create|new|start|track|habit|jodo|jod\\s+do|add\\s+karo|shuru\\s+karo|banao)\\b", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("(नई|हैबिट|आदत|जोड़ो|शुरू करो)"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (title.isNotBlank()) return AgentAction.AddHabit(title)
+            return AgentAction.ListHabits
+        }
+        return null
+    }
+
+    private fun parseTasks(original: String, lower: String): AgentAction? {
+        if (lower.contains("task") || lower.contains("to-do") || lower.contains("todo") || lower.contains("to do") ||
+            original.contains("टास्क") || original.contains("काम")
+        ) {
+            if (lower.contains("list") || lower.contains("show") || lower.contains("my task") || lower.contains("dikhao") ||
+                lower.contains("batao") || lower.contains("what are") || original.contains("दिखाओ") || original.contains("बताओ")
+            ) {
+                return AgentAction.ListTasks
+            }
+            if (lower.contains("delete") || lower.contains("remove") || lower.contains("hatao") || original.contains("हटाओ")) {
+                val title = original
+                    .replace(Regex("\\b(delete|remove|task|to-do|todo|hatao)\\b", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("(टास्क|हटाओ)"), "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (title.isNotBlank()) return AgentAction.DeleteTask(title)
+            }
+            if (lower.contains("complete") || lower.contains("done") || lower.contains("finish") ||
+                lower.contains("ho gaya") || lower.contains("khatam") || original.contains("पूरा") || original.contains("खत्म")
+            ) {
+                val title = original
+                    .replace(Regex("\\b(mark|complete|done|finished|task|to-do|todo|ho\\s+gaya|kar\\s+diya|khatam)\\b", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("(टास्क|पूरा|हो गया|खत्म)"), "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (title.isNotBlank()) return AgentAction.CompleteTask(title)
+            }
+            if (lower.contains("add") || lower.contains("create") || lower.contains("new") ||
+                lower.contains("jodo") || lower.contains("banao") || lower.contains("likho") ||
+                original.contains("जोड़ो") || original.contains("बनाओ") || original.contains("लिखो") || original.contains("ऐड")
+            ) {
+                val due = when {
+                    lower.contains("today") || lower.contains("aaj") || original.contains("आज") -> "Today"
+                    lower.contains("tomorrow") || lower.contains("kal") || original.contains("कल") -> "Tomorrow"
+                    else -> null
+                }
+                val title = original
+                    .replace(Regex("\\b(add|create|new|a|my|task|to-do|todo|jodo|jod\\s+do|add\\s+karo|banao|likho)\\b", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("(नई|नया|टास्क|काम|जोड़ो|बनाओ|लिखो|ऐड करो)"), "")
+                    .replace(Regex("\\b(today|tomorrow|aaj|kal|for|to)\\b", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("(आज|कल)"), "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (title.isNotBlank()) return AgentAction.AddTask(title, due)
+            }
+            return AgentAction.ListTasks
+        }
+        return null
+    }
+
+    private fun isKnownSettingPhrase(lower: String): Boolean {
+        val keywords = listOf(
+            "wifi", "wi-fi", "वाईफाई", "bluetooth", "ब्लूटूथ", "flashlight", "torch", "batti", "टॉर्च",
+            "brightness", "roshni", "ब्राइटनेस", "volume", "awaz", "awaaz", "sound", "वॉल्यूम", "आवाज़",
+            "dnd", "do not disturb", "silent", "mute", "vibrate", "hotspot", "हॉटस्पॉट",
+            "airplane", "flight mode", "mobile data", "internet", "location", "gps",
+            "dark mode", "auto rotate", "rotation", "battery saver", "nfc", "setting"
+        )
+        return keywords.any { lower.contains(it) }
+    }
+
+    private fun parseSetting(lower: String): AgentAction? {
+        val number = Regex("(\\d{1,3})\\s*%?").find(lower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
+
+        val wantsOff = Regex("\\b(off|disable|band|close|stop|turn off|shut)\\b").containsMatchIn(lower) ||
+            lower.contains("बंद") || lower.contains("हटाओ") || lower.contains("ऑफ")
+        val wantsOn = Regex("\\b(on|enable|chalu|start|jalao|turn on|activate)\\b").containsMatchIn(lower) ||
+            lower.contains("चालू") || lower.contains("जलाओ") || lower.contains("ऑन")
+        val wantsIncrease = Regex("\\b(increase|up|raise|boost|max|full|badhao|badha|jyada|zyada|tez)\\b").containsMatchIn(lower) ||
+            lower.contains("बढ़ाओ") || lower.contains("ज्यादा") || lower.contains("तेज़")
+        val wantsDecrease = Regex("\\b(decrease|down|lower|dim|reduce|kam|ghatao|dheema|dhima)\\b").containsMatchIn(lower) ||
+            lower.contains("कम") || lower.contains("घटाओ") || lower.contains("धीमा")
+        val wantsMax = Regex("\\b(max|maximum|full|100)\\b").containsMatchIn(lower)
+        val wantsMin = Regex("\\b(min|minimum|zero|lowest)\\b").containsMatchIn(lower)
+
+        fun onOffToggle(): SettingAction = when {
+            wantsOff && !wantsOn -> SettingAction.OFF
+            wantsOn && !wantsOff -> SettingAction.ON
+            else -> SettingAction.TOGGLE
+        }
+
+        // Flashlight / Torch
+        if (lower.contains("flashlight") || lower.contains("torch") || lower.contains("flash light") ||
+            lower.contains("batti") || lower.contains("टॉर्च") || lower.contains("बत्ती") || lower.contains("फ्लैशलाइट")
+        ) {
+            return AgentAction.ChangeSetting(SettingType.FLASHLIGHT, onOffToggle())
+        }
+
+        // Brightness
+        if (lower.contains("auto brightness") || lower.contains("adaptive brightness")) {
+            return AgentAction.ChangeSetting(SettingType.AUTO_BRIGHTNESS, onOffToggle())
+        }
+        if (lower.contains("brightness") || lower.contains("roshni") || lower.contains("light") || lower.contains("ब्राइटनेस") || lower.contains("रोशनी")) {
+            val act = when {
+                number != null -> SettingAction.SET
+                wantsMax -> SettingAction.SET
+                wantsMin -> SettingAction.SET
+                wantsIncrease -> SettingAction.INCREASE
+                wantsDecrease -> SettingAction.DECREASE
+                else -> SettingAction.OPEN_PANEL
+            }
+            val valToSet = number ?: when {
+                wantsMax -> 100
+                wantsMin -> 10
+                else -> null
+            }
+            return AgentAction.ChangeSetting(SettingType.BRIGHTNESS, act, valToSet)
+        }
+
+        // Ringer / Mute / Vibrate
+        if (lower.contains("unmute") || lower.contains("normal mode") || lower.contains("ring mode") || lower.contains("sound on")) {
+            return AgentAction.ChangeSetting(SettingType.RING_NORMAL, SettingAction.ON)
+        }
+        if (lower.contains("vibrate") || lower.contains("vibration") || lower.contains("वाइब्रेट")) {
+            return AgentAction.ChangeSetting(SettingType.VIBRATE, if (wantsOff) SettingAction.OFF else SettingAction.ON)
+        }
+        if (lower.contains("mute") || lower.contains("silent mode") || lower == "silent" || lower.contains("साइलेंट") || lower.contains("म्यूट")) {
+            return AgentAction.ChangeSetting(SettingType.MUTE, if (wantsOff) SettingAction.OFF else SettingAction.ON)
+        }
+
+        // Volume streams
+        if (lower.contains("volume") || lower.contains("awaz") || lower.contains("awaaz") || lower.contains("sound") ||
+            lower.contains("वॉल्यूम") || lower.contains("आवाज़") || lower.contains("आवाज")
+        ) {
+            if (lower.contains("sound setting")) {
+                return AgentAction.ChangeSetting(SettingType.SOUND_SETTINGS, SettingAction.OPEN_PANEL)
+            }
+            val stream = when {
+                lower.contains("ring") || lower.contains("रिंग") -> SettingType.VOLUME_RING
+                lower.contains("alarm") || lower.contains("अलार्म") -> SettingType.VOLUME_ALARM
+                lower.contains("call") || lower.contains("कॉल") -> SettingType.VOLUME_CALL
+                else -> SettingType.VOLUME_MEDIA
+            }
+            val act = when {
+                number != null || wantsMax || wantsMin -> SettingAction.SET
+                wantsIncrease -> SettingAction.INCREASE
+                wantsDecrease -> SettingAction.DECREASE
+                else -> SettingAction.OPEN_PANEL
+            }
+            val v = number ?: when {
+                wantsMax -> 100
+                wantsMin -> 0
+                else -> null
+            }
+            return AgentAction.ChangeSetting(stream, act, v)
+        }
+
+        // DND
+        if (lower.contains("dnd") || lower.contains("do not disturb") || lower.contains("disturb")) {
+            return AgentAction.ChangeSetting(SettingType.DND, onOffToggle())
+        }
+
+        // Connectivity
+        if (lower.contains("wifi") || lower.contains("wi-fi") || lower.contains("वाईफाई") || lower.contains("वाई-फाई")) {
+            return AgentAction.ChangeSetting(SettingType.WIFI, onOffToggle())
+        }
+        if (lower.contains("bluetooth") || lower.contains("ब्लूटूथ")) {
+            return AgentAction.ChangeSetting(SettingType.BLUETOOTH, onOffToggle())
+        }
+        if (lower.contains("hotspot") || lower.contains("hot spot") || lower.contains("हॉटस्पॉट")) {
+            return AgentAction.ChangeSetting(SettingType.HOTSPOT, onOffToggle())
+        }
+        if (lower.contains("airplane") || lower.contains("flight mode") || lower.contains("aeroplane") || lower.contains("फ्लाइट मोड")) {
+            return AgentAction.ChangeSetting(SettingType.AIRPLANE_MODE, onOffToggle())
+        }
+        if (lower.contains("mobile data") || lower.contains("cellular") || lower.contains("data on") || lower.contains("data off") ||
+            lower.contains("data chalu") || lower.contains("data band") || lower.contains("डेटा चालू") || lower.contains("डेटा बंद")
+        ) {
+            return AgentAction.ChangeSetting(SettingType.MOBILE_DATA, onOffToggle())
+        }
+        if (lower.contains("location") || lower.contains("gps") || lower.contains("लोकेशन")) {
+            return AgentAction.ChangeSetting(SettingType.LOCATION, onOffToggle())
+        }
+        if (lower.contains("nfc")) {
+            return AgentAction.ChangeSetting(SettingType.NFC, onOffToggle())
+        }
+
+        // Display & System
+        if (lower.contains("auto rotate") || lower.contains("auto-rotate") || lower.contains("screen rotate") || lower.contains("rotation")) {
+            return AgentAction.ChangeSetting(SettingType.AUTO_ROTATE, onOffToggle())
+        }
+        if (lower.contains("dark mode") || lower.contains("night mode") || lower.contains("डार्क मोड")) {
+            return AgentAction.ChangeSetting(SettingType.DARK_MODE, onOffToggle())
+        }
+        if (lower.contains("battery saver") || lower.contains("power saving") || lower.contains("low power") || lower.contains("बैटरी सेवर")) {
+            return AgentAction.ChangeSetting(SettingType.BATTERY_SAVER, onOffToggle())
+        }
+        if (lower.contains("screen timeout") || lower.contains("sleep timeout")) {
+            return AgentAction.ChangeSetting(SettingType.SCREEN_TIMEOUT, SettingAction.OPEN_PANEL)
+        }
+
+        // Deep-link settings pages
+        if (lower.contains("display setting")) return AgentAction.ChangeSetting(SettingType.DISPLAY_SETTINGS, SettingAction.OPEN_PANEL)
+        if (lower.contains("storage setting") || lower.contains("open storage")) return AgentAction.ChangeSetting(SettingType.STORAGE_SETTINGS, SettingAction.OPEN_PANEL)
+        if (lower.contains("battery setting") || lower.contains("open battery")) return AgentAction.ChangeSetting(SettingType.BATTERY_SETTINGS, SettingAction.OPEN_PANEL)
+        if (lower.contains("app setting") || lower.contains("manage apps")) return AgentAction.ChangeSetting(SettingType.APPS_SETTINGS, SettingAction.OPEN_PANEL)
+        if (lower.contains("security setting") || lower.contains("privacy setting")) return AgentAction.ChangeSetting(SettingType.SECURITY_SETTINGS, SettingAction.OPEN_PANEL)
+        if (lower.contains("accessibility setting") || lower.contains("open accessibility")) return AgentAction.ChangeSetting(SettingType.ACCESSIBILITY_SETTINGS, SettingAction.OPEN_PANEL)
+        if (lower in setOf("open settings", "settings", "phone settings", "settings kholo", "सेटिंग्स खोलो", "सेटिंग खोलो")) {
+            return AgentAction.ChangeSetting(SettingType.ALL_SETTINGS, SettingAction.OPEN_PANEL)
+        }
+
+        return null
+    }
+
+    private fun parseMap(original: String, lower: String): AgentAction? {
+        // Navigation
+        Regex("^(?:navigate|directions|route|take me)\\s+(?:to\\s+)?(.+)$").find(lower)?.let {
+            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = true)
+        }
+        Regex("^(.+?)\\s+(?:ka\\s+rasta|ka\\s+raasta|tak\\s+jao|directions)\\s*(?:dikhao|batao)?$").find(lower)?.let {
+            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = true)
+        }
+        Regex("^(.+?)\\s+का\\s+रास्ता\\s*(?:दिखाओ|बताओ)?$").find(original)?.let {
+            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = true)
+        }
+        // Nearby / map lookup
+        Regex("^(?:find|show|search)\\s+(?:on\\s+map\\s+|map\\s+(?:of|for)\\s+)?(nearby\\s+.+|.+\\s+near\\s+me)$").find(lower)?.let {
+            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = false)
+        }
+        if (lower.startsWith("nearby ") || lower.contains(" near me") || lower.contains("paas mein") || original.contains("पास में")) {
+            return AgentAction.OpenMap(original.trim(), navigate = false)
+        }
+        Regex("^(?:show\\s+map\\s+(?:of|for)|map\\s+(?:of|for))\\s+(.+)$").find(lower)?.let {
+            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = false)
+        }
+        return null
+    }
+
+    private fun parseResearch(original: String, lower: String): AgentAction? {
+        val patterns = listOf(
+            Regex("^(?:research|explain|tell me about|summarize|what is|who is|why is|how does|how to)\\s+(.+)$"),
+            Regex("^(.+?)\\s+(?:ke\\s+bare\\s+(?:mein|me)|kya\\s+hai)\\s*(?:batao|research\\s+karo|samjhao)?$")
+        )
+        for (p in patterns) {
+            p.find(lower)?.let {
+                val q = it.groupValues[1].trim()
+                if (q.isNotBlank() && q != "time") return AgentAction.Research(q)
+            }
+        }
+        Regex("^(.+?)\\s+(?:के\\s+बारे\\s+में\\s*(?:बताओ|रिसर्च\\s*करो)?|क्या\\s+है)$").find(original)?.let {
+            return AgentAction.Research(it.groupValues[1].trim())
+        }
+        return null
+    }
+
+    private fun parseBrowse(original: String, lower: String): AgentAction? {
+        // Direct URL
+        Regex("^(?:open|browse|go to|visit|kholo)\\s+((?:https?://)?[a-z0-9-]+\\.[a-z]{2,}(?:/\\S*)?)$").find(lower)?.let {
+            return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = false)
+        }
+        Regex("^((?:https?://)?[a-z0-9-]+\\.[a-z]{2,}(?:/\\S*)?)\\s+(?:kholo|browse\\s+karo)$").find(lower)?.let {
+            return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = false)
+        }
+        // YouTube search
+        Regex("^(?:play|search\\s+youtube\\s+for|youtube\\s+search|youtube\\s+par\\s+search\\s+karo|youtube\\s+pe\\s+chalao)\\s+(.+)$").find(lower)?.let {
+            return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = true)
+        }
+        // Web search
+        Regex("^(?:search|google|browse|find online|search karo|google karo|dhundo)\\s+(?:for\\s+|about\\s+)?(.+)$").find(lower)?.let {
+            val q = it.groupValues[1].trim()
+            if (q.isNotBlank()) return AgentAction.BrowseUrl(q, youtube = false)
+        }
+        Regex("^(.+?)\\s+(?:google\\s+karo|search\\s+karo|ब्राउज़\\s*करो|सर्च\\s*करो)$").find(original)?.let {
+            return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = false)
+        }
+        return null
+    }
+
+    private fun parseOpenApp(original: String, lower: String): AgentAction? {
+        Regex("^(?:open|launch|start|run)\\s+(.+?)(?:\\s+app)?$").find(lower)?.let {
+            return AgentAction.OpenApp(it.groupValues[1].trim())
+        }
+        Regex("^(.+?)\\s+(?:app\\s+)?(?:kholo|khol\\s*do|kholdo|open\\s+karo|chalu\\s+karo)$").find(lower)?.let {
+            return AgentAction.OpenApp(it.groupValues[1].trim())
+        }
+        Regex("^(.+?)\\s+(?:ऐप\\s+)?(?:खोलो|खोल\\s*दो|ओपन\\s*करो|चालू\\s*करो)$").find(original)?.let {
+            return AgentAction.OpenApp(it.groupValues[1].trim())
+        }
+        return null
+    }
+
+    private fun extractTime(lower: String): Pair<Int, Int>? {
+        val m = Regex("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.|baje|बजे)?").find(lower) ?: return null
+        var hour = m.groupValues[1].toIntOrNull() ?: return null
+        val minute = (m.groupValues[2].toIntOrNull() ?: 0).coerceIn(0, 59)
+        val suffix = m.groupValues[3]
+        val isPm = suffix.startsWith("p") || lower.contains("evening") || lower.contains("shaam") ||
+            lower.contains("night") || lower.contains("raat") || lower.contains("dopahar") ||
+            lower.contains("शाम") || lower.contains("रात") || lower.contains("दोपहर")
+        val isAm = suffix.startsWith("a") || lower.contains("morning") || lower.contains("subah") || lower.contains("सुबह")
+
+        if (isPm && hour in 1..11) hour += 12
+        if (isAm && hour == 12) hour = 0
+        if (hour !in 0..23) return null
+        return hour to minute
+    }
+}

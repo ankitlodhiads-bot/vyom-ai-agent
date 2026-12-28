@@ -1,0 +1,621 @@
+package com.vyom.agent.ui
+
+import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.app.NotificationManager
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.view.LayoutInflater
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.ArrayAdapter
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.chip.Chip
+import com.vyom.agent.R
+import com.vyom.agent.core.LanguageDetector
+import com.vyom.agent.core.VyomOrchestrator
+import com.vyom.agent.data.VyomDatabase
+import com.vyom.agent.data.VyomPrefs
+import com.vyom.agent.databinding.ActivityMainBinding
+import com.vyom.agent.model.ChatMessage
+import com.vyom.agent.model.DetectedLanguage
+import com.vyom.agent.model.LanguageMode
+import com.vyom.agent.service.VyomAccessibilityService
+import com.vyom.agent.service.VyomWakeWordService
+import com.vyom.agent.sync.CloudSyncManager
+import com.vyom.agent.widget.VyomWidgetProvider
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var db: VyomDatabase
+    private lateinit var prefs: VyomPrefs
+    private lateinit var orchestrator: VyomOrchestrator
+    private lateinit var cloudSync: CloudSyncManager
+    private val chatAdapter = ChatAdapter()
+
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var isListening = false
+    private var pulseAnimator: ObjectAnimator? = null
+
+    private val runtimePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        updatePermissionStatus()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        db = VyomDatabase(this)
+        prefs = VyomPrefs(this)
+        orchestrator = VyomOrchestrator(this, db, prefs)
+        cloudSync = CloudSyncManager(db, prefs)
+        tts = TextToSpeech(this, this)
+
+        setupChat()
+        setupQuickChips()
+        setupVoiceOrb()
+        setupNavigation()
+        setupPlanner()
+        setupSettings()
+        refreshEngineBadge()
+
+        appendMessage(
+            ChatMessage(
+                isUser = false,
+                text = "Namaste! Main Vyom hoon — aapka personal AI agent.\nSpeak or type in English, हिन्दी, or Hinglish to control your phone, settings, calls, apps, habits, tasks, calendar, maps, or research.",
+                meta = "VYOM • READY"
+            )
+        )
+
+        handleLaunchIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent?.getStringExtra(VyomWidgetProvider.EXTRA_OPEN_TAB) == VyomWidgetProvider.TAB_PLANNER) {
+            binding.bottomNav.selectedItemId = R.id.nav_planner
+            refreshPlannerLists()
+        } else if (intent?.action == Intent.ACTION_VOICE_COMMAND) {
+            binding.bottomNav.selectedItemId = R.id.nav_agent
+            startVoiceListening()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updatePermissionStatus()
+        updateWakeAndSyncStatus()
+        refreshPlannerLists()
+        refreshEngineBadge()
+        VyomWidgetProvider.refreshAll(this)
+    }
+
+    private fun setupChat() {
+        binding.rvChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
+        binding.rvChat.adapter = chatAdapter
+
+        binding.btnSend.setOnClickListener {
+            val text = binding.etCommand.text.toString().trim()
+            if (text.isNotEmpty()) {
+                binding.etCommand.text?.clear()
+                runCommand(text)
+            }
+        }
+        binding.etCommand.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                val text = binding.etCommand.text.toString().trim()
+                if (text.isNotEmpty()) {
+                    binding.etCommand.text?.clear()
+                    runCommand(text)
+                }
+                true
+            } else false
+        }
+    }
+
+    private fun setupQuickChips() {
+        val samples = listOf(
+            "Torch jalao",
+            "Wi-Fi settings",
+            "Scroll down",
+            "Rahul ko call karo",
+            "मम्मी को कॉल करो",
+            "Add habit Drink water",
+            "Volume 70%",
+            "India Gate ka rasta",
+            "Research Quantum Computing"
+        )
+        samples.forEach { sample ->
+            val chip = Chip(this).apply {
+                text = sample
+                setChipBackgroundColorResource(R.color.vyom_surface_elevated)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.vyom_text))
+                setChipStrokeColorResource(R.color.vyom_border)
+                chipStrokeWidth = 1f
+                setOnClickListener { runCommand(sample) }
+            }
+            binding.chipGroupQuick.addView(chip)
+        }
+    }
+
+    private fun setupVoiceOrb() {
+        pulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
+            binding.btnVoiceOrb,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.14f, 1f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.14f, 1f)
+        ).apply {
+            duration = 1000
+            repeatCount = ObjectAnimator.INFINITE
+        }
+
+        binding.btnVoiceOrb.setOnClickListener {
+            if (isListening) stopVoiceListening() else startVoiceListening()
+        }
+    }
+
+    private fun startVoiceListening() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestAllRuntimePermissions()
+            Toast.makeText(this, "Grant Microphone permission to talk to Vyom", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Toast.makeText(this, "Speech recognition not available on this device", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        speechRecognizer?.destroy()
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    setListeningUi(true, getString(R.string.listening))
+                }
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() {
+                    setListeningUi(false, "Thinking…")
+                }
+                override fun onError(error: Int) {
+                    setListeningUi(false, getString(R.string.tap_to_speak))
+                }
+                override fun onResults(results: Bundle?) {
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    setListeningUi(false, getString(R.string.tap_to_speak))
+                    if (!spoken.isNullOrBlank()) {
+                        runCommand(spoken)
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (!partial.isNullOrBlank()) {
+                        binding.tvVoiceStatus.text = "“$partial”"
+                    }
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+        }
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.languageMode.speechLocale)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        }
+        speechRecognizer?.startListening(intent)
+    }
+
+    private fun stopVoiceListening() {
+        speechRecognizer?.stopListening()
+        setListeningUi(false, getString(R.string.tap_to_speak))
+    }
+
+    private fun setListeningUi(active: Boolean, status: String) {
+        isListening = active
+        binding.tvVoiceStatus.text = status
+        binding.btnVoiceOrb.setBackgroundResource(
+            if (active) R.drawable.bg_voice_orb_active else R.drawable.bg_voice_orb
+        )
+        if (active) pulseAnimator?.start() else {
+            pulseAnimator?.cancel()
+            binding.btnVoiceOrb.scaleX = 1f
+            binding.btnVoiceOrb.scaleY = 1f
+        }
+    }
+
+    private fun runCommand(text: String) {
+        appendMessage(ChatMessage(isUser = true, text = text))
+        binding.tvVoiceStatus.text = "Processing…"
+
+        lifecycleScope.launch {
+            val lang = LanguageDetector.detect(text, prefs.languageMode)
+            val result = orchestrator.handleCommand(
+                rawText = text,
+                onCallConfirmNeeded = { target, speakerOn ->
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Confirm Voice Call")
+                        .setMessage("Call $target${if (speakerOn) " on speaker" else ""}?")
+                        .setPositiveButton("Call") { _, _ ->
+                            val callRes = orchestrator.executeConfirmedCall(target, speakerOn, lang)
+                            appendMessage(
+                                ChatMessage(
+                                    isUser = false,
+                                    text = callRes.reply,
+                                    meta = "${callRes.actionBadge} • ${callRes.language}",
+                                    isError = !callRes.success
+                                )
+                            )
+                            speak(callRes.reply, callRes.language)
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            )
+
+            binding.tvVoiceStatus.text = getString(R.string.tap_to_speak)
+            val meta = "${result.actionBadge} • ${result.engine} • ${result.language}"
+            val displayText = if (!result.needsPermissionHint.isNullOrBlank()) {
+                "${result.reply}\n→ Tip: ${result.needsPermissionHint}"
+            } else result.reply
+
+            appendMessage(
+                ChatMessage(
+                    isUser = false,
+                    text = displayText,
+                    meta = meta,
+                    isError = !result.success
+                )
+            )
+            speak(result.reply, result.language)
+            refreshPlannerLists()
+            if (result.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
+                maybeAutoSync()
+            }
+        }
+    }
+
+    private fun appendMessage(msg: ChatMessage) {
+        chatAdapter.add(msg)
+        binding.rvChat.scrollToPosition(chatAdapter.itemCount - 1)
+    }
+
+    private fun setupNavigation() {
+        binding.bottomNav.setOnItemSelectedListener { item ->
+            binding.tabAgent.visibility = if (item.itemId == R.id.nav_agent) View.VISIBLE else View.GONE
+            binding.tabPlanner.visibility = if (item.itemId == R.id.nav_planner) View.VISIBLE else View.GONE
+            binding.tabSettings.visibility = if (item.itemId == R.id.nav_settings) View.VISIBLE else View.GONE
+            if (item.itemId == R.id.nav_planner) refreshPlannerLists()
+            if (item.itemId == R.id.nav_settings) {
+                updatePermissionStatus()
+                updateWakeAndSyncStatus()
+            }
+            true
+        }
+    }
+
+    private fun setupPlanner() {
+        binding.btnAddHabit.setOnClickListener {
+            val title = binding.etNewHabit.text.toString().trim()
+            if (title.isNotEmpty()) {
+                db.addHabit(title)
+                binding.etNewHabit.text?.clear()
+                onPlannerChanged()
+            }
+        }
+        binding.btnAddTask.setOnClickListener {
+            val title = binding.etNewTask.text.toString().trim()
+            if (title.isNotEmpty()) {
+                db.addTask(title, "Today")
+                binding.etNewTask.text?.clear()
+                onPlannerChanged()
+            }
+        }
+    }
+
+    private fun onPlannerChanged() {
+        refreshPlannerLists()
+        VyomWidgetProvider.refreshAll(this)
+        maybeAutoSync()
+    }
+
+    private fun maybeAutoSync() {
+        if (!prefs.autoSyncEnabled || prefs.cloudSyncUrl.isBlank()) return
+        lifecycleScope.launch {
+            cloudSync.syncNow()
+            updateWakeAndSyncStatus()
+        }
+    }
+
+    private fun refreshPlannerLists() {
+        val inflater = LayoutInflater.from(this)
+
+        binding.listHabits.removeAllViews()
+        val habits = db.getHabits()
+        if (habits.isEmpty()) {
+            binding.listHabits.addView(emptyHint("No habits yet — add above or say \"add habit read 20 mins\""))
+        } else {
+            habits.forEach { habit ->
+                val row = inflater.inflate(R.layout.item_checkable, binding.listHabits, false)
+                val cb = row.findViewById<CheckBox>(R.id.cbDone)
+                val title = row.findViewById<TextView>(R.id.tvItemTitle)
+                val sub = row.findViewById<TextView>(R.id.tvItemSub)
+                val del = row.findViewById<TextView>(R.id.btnDelete)
+                cb.isChecked = habit.completedToday
+                title.text = habit.title
+                sub.visibility = View.VISIBLE
+                sub.text = "🔥 ${habit.streak} day streak"
+                cb.setOnCheckedChangeListener { _, _ ->
+                    db.toggleHabit(habit.id)
+                    onPlannerChanged()
+                }
+                del.setOnClickListener {
+                    db.deleteHabit(habit.id)
+                    onPlannerChanged()
+                }
+                binding.listHabits.addView(row)
+            }
+        }
+
+        binding.listTasks.removeAllViews()
+        val tasks = db.getTasks()
+        if (tasks.isEmpty()) {
+            binding.listTasks.addView(emptyHint("No tasks yet — add above or say \"add task buy milk\""))
+        } else {
+            tasks.forEach { task ->
+                val row = inflater.inflate(R.layout.item_checkable, binding.listTasks, false)
+                val cb = row.findViewById<CheckBox>(R.id.cbDone)
+                val title = row.findViewById<TextView>(R.id.tvItemTitle)
+                val sub = row.findViewById<TextView>(R.id.tvItemSub)
+                val del = row.findViewById<TextView>(R.id.btnDelete)
+                cb.isChecked = task.isDone
+                title.text = task.title
+                if (!task.dueLabel.isNullOrBlank()) {
+                    sub.visibility = View.VISIBLE
+                    sub.text = "Due: ${task.dueLabel}"
+                }
+                cb.setOnCheckedChangeListener { _, _ ->
+                    db.toggleTask(task.id)
+                    onPlannerChanged()
+                }
+                del.setOnClickListener {
+                    db.deleteTask(task.id)
+                    onPlannerChanged()
+                }
+                binding.listTasks.addView(row)
+            }
+        }
+    }
+
+    private fun emptyHint(text: String): TextView = TextView(this).apply {
+        this.text = text
+        setTextColor(ContextCompat.getColor(this@MainActivity, R.color.vyom_text_muted))
+        textSize = 12f
+        setPadding(4, 6, 4, 6)
+    }
+
+    private fun setupSettings() {
+        binding.etGeminiKey.setText(prefs.geminiApiKey)
+        binding.switchSpeak.isChecked = prefs.speakReplies
+        binding.switchConfirmCall.isChecked = prefs.confirmBeforeCall
+        binding.switchWakeWord.isChecked = prefs.wakeWordEnabled
+        binding.etWakeWords.setText(prefs.wakeWordsCsv)
+        binding.etCloudUrl.setText(prefs.cloudSyncUrl)
+        binding.etCloudToken.setText(prefs.cloudAuthToken)
+        binding.switchAutoSync.isChecked = prefs.autoSyncEnabled
+
+        val langLabels = LanguageMode.entries.map { it.label }
+        binding.spinnerLanguage.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, langLabels)
+        binding.spinnerLanguage.setSelection(LanguageMode.entries.indexOf(prefs.languageMode))
+
+        binding.btnSaveSettings.setOnClickListener {
+            saveAllSettings()
+            Toast.makeText(this, "Vyom settings saved", Toast.LENGTH_SHORT).show()
+        }
+
+        // Wake-word toggle starts/stops foreground service immediately
+        binding.switchWakeWord.setOnCheckedChangeListener { _, isChecked ->
+            prefs.wakeWordsCsv = binding.etWakeWords.text.toString()
+            prefs.wakeWordEnabled = isChecked
+            if (isChecked) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    binding.switchWakeWord.isChecked = false
+                    prefs.wakeWordEnabled = false
+                    requestAllRuntimePermissions()
+                    Toast.makeText(this, "Grant Microphone permission first", Toast.LENGTH_SHORT).show()
+                } else {
+                    VyomWakeWordService.start(this)
+                }
+            } else {
+                VyomWakeWordService.stop(this)
+            }
+            updateWakeAndSyncStatus()
+            VyomWidgetProvider.refreshAll(this)
+        }
+
+        // Cloud Sync buttons
+        binding.btnSyncNow.setOnClickListener {
+            saveAllSettings()
+            binding.tvSyncStatus.text = "Syncing with cloud…"
+            lifecycleScope.launch {
+                val out = cloudSync.syncNow()
+                binding.tvSyncStatus.text = out.message
+                refreshPlannerLists()
+                VyomWidgetProvider.refreshAll(this@MainActivity)
+                Toast.makeText(this@MainActivity, out.message, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnExportJson.setOnClickListener {
+            val json = cloudSync.exportJson()
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_SUBJECT, "Vyom Habits & Tasks Backup")
+                putExtra(Intent.EXTRA_TEXT, json)
+            }
+            startActivity(Intent.createChooser(shareIntent, "Export Vyom Backup JSON"))
+        }
+
+        binding.btnImportJson.setOnClickListener {
+            val input = EditText(this).apply {
+                hint = "Paste exported Vyom backup JSON here"
+                minLines = 5
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Import Backup JSON")
+                .setView(input)
+                .setPositiveButton("Merge") { _, _ ->
+                    val outcome = cloudSync.importJson(input.text.toString())
+                    Toast.makeText(this, outcome.message, Toast.LENGTH_SHORT).show()
+                    binding.tvSyncStatus.text = outcome.message
+                    refreshPlannerLists()
+                    VyomWidgetProvider.refreshAll(this)
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        // Home-screen widget pin request
+        binding.btnPinWidget.setOnClickListener {
+            val mgr = AppWidgetManager.getInstance(this)
+            val provider = ComponentName(this, VyomWidgetProvider::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mgr.isRequestPinAppWidgetSupported) {
+                mgr.requestPinAppWidget(provider, null, null)
+            } else {
+                Toast.makeText(this, "Long-press your home screen → Widgets → Vyom", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        binding.btnPermRuntime.setOnClickListener { requestAllRuntimePermissions() }
+        binding.btnPermAccessibility.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        binding.btnPermWriteSettings.setOnClickListener {
+            val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))
+            startActivity(intent)
+        }
+        binding.btnPermDnd.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+        }
+    }
+
+    private fun saveAllSettings() {
+        prefs.geminiApiKey = binding.etGeminiKey.text.toString()
+        prefs.languageMode = LanguageMode.entries[binding.spinnerLanguage.selectedItemPosition]
+        prefs.speakReplies = binding.switchSpeak.isChecked
+        prefs.confirmBeforeCall = binding.switchConfirmCall.isChecked
+        prefs.wakeWordsCsv = binding.etWakeWords.text.toString()
+        prefs.cloudSyncUrl = binding.etCloudUrl.text.toString()
+        prefs.cloudAuthToken = binding.etCloudToken.text.toString()
+        prefs.autoSyncEnabled = binding.switchAutoSync.isChecked
+        refreshEngineBadge()
+    }
+
+    private fun updateWakeAndSyncStatus() {
+        val wakeState = if (VyomWakeWordService.isRunning || prefs.wakeWordEnabled) "Active" else "Off"
+        binding.tvWakeStatus.text = "Status: $wakeState — listening for custom wake phrases (e.g. \"Hey Vyom torch jalao\")."
+
+        val lastTs = prefs.lastSyncTimestamp
+        if (lastTs > 0L) {
+            val formatted = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(lastTs))
+            binding.tvSyncStatus.text = "Last synced: $formatted • Two-way merge active."
+        }
+    }
+
+    private fun requestAllRuntimePermissions() {
+        val perms = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_CALENDAR,
+            Manifest.permission.WRITE_CALENDAR
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        runtimePermLauncher.launch(perms.toTypedArray())
+    }
+
+    private fun updatePermissionStatus() {
+        fun mark(ok: Boolean) = if (ok) "✓ ON" else "○ OFF"
+        val mic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val contacts = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        val call = ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        val acc = VyomAccessibilityService.isEnabled
+        val writeSys = Settings.System.canWrite(this)
+        val dnd = (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).isNotificationPolicyAccessGranted
+
+        binding.tvPermStatus.text = buildString {
+            appendLine("Microphone: ${mark(mic)}   Contacts: ${mark(contacts)}   Call: ${mark(call)}")
+            appendLine("Accessibility: ${mark(acc)}   Write Settings: ${mark(writeSys)}   DND: ${mark(dnd)}")
+        }.trim()
+    }
+
+    private fun refreshEngineBadge() {
+        val hasGemini = prefs.geminiApiKey.isNotBlank()
+        binding.tvEngineBadge.text = if (hasGemini) "Gemini + Local" else "Offline Local"
+    }
+
+    override fun onInit(status: Int) {
+        ttsReady = status == TextToSpeech.SUCCESS
+    }
+
+    private fun speak(text: String, lang: DetectedLanguage) {
+        if (!prefs.speakReplies || !ttsReady) return
+        val locale = when (lang) {
+            DetectedLanguage.HINDI -> Locale("hi", "IN")
+            DetectedLanguage.HINGLISH, DetectedLanguage.ENGLISH -> Locale("en", "IN")
+        }
+        tts?.language = locale
+        val short = if (text.length > 260) text.take(260) else text
+        tts?.speak(short, TextToSpeech.QUEUE_FLUSH, null, "vyom_tts")
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        speechRecognizer?.destroy()
+        tts?.shutdown()
+        pulseAnimator?.cancel()
+    }
+}

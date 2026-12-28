@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Vyom</string>
+    <string name="tagline">Personal AI Agent • Hindi · English · Hinglish</string>
+    <string name="accessibility_label">Vyom Phone Control</string>
+    <string name="accessibility_description">Lets Vyom scroll, tap, go back, go home, open recents, and toggle Quick Settings when you give a voice command in Hindi, English, or Hinglish.</string>
+    <string name="nav_agent">Vyom</string>
+    <string name="nav_planner">Habits &amp; Tasks</string>
+    <string name="nav_settings">Settings</string>
+    <string name="hint_command">Bolo ya likho… e.g. \"Rahul ko call karo\"</string>
+    <string name="send">Send</string>
+    <string name="listening">Listening… Speak Hindi, English or Hinglish</string>
+    <string name="tap_to_speak">Tap Vyom orb to speak</string>
+    <string name="save">Save</string>
+    <string name="widget_description">Quick voice orb, habit &amp; task stats, and flashlight toggle for Vyom.</string>
+</resources>

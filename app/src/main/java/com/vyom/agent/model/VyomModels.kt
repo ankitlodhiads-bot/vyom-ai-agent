@@ -1,0 +1,150 @@
+package com.vyom.agent.model
+
+enum class LanguageMode(val label: String, val speechLocale: String) {
+    AUTO("Auto (EN / HI / Hinglish)", "hi-IN"),
+    ENGLISH("English", "en-IN"),
+    HINDI("हिन्दी", "hi-IN"),
+    HINGLISH("Hinglish", "en-IN")
+}
+
+enum class DetectedLanguage {
+    ENGLISH,
+    HINDI,
+    HINGLISH
+}
+
+enum class ScrollDirection { UP, DOWN, LEFT, RIGHT }
+
+enum class SettingAction { ON, OFF, TOGGLE, SET, INCREASE, DECREASE, OPEN_PANEL }
+
+enum class SettingType {
+    WIFI,
+    BLUETOOTH,
+    MOBILE_DATA,
+    HOTSPOT,
+    AIRPLANE_MODE,
+    LOCATION,
+    FLASHLIGHT,
+    BRIGHTNESS,
+    AUTO_BRIGHTNESS,
+    VOLUME_MEDIA,
+    VOLUME_RING,
+    VOLUME_ALARM,
+    VOLUME_CALL,
+    MUTE,
+    VIBRATE,
+    RING_NORMAL,
+    DND,
+    AUTO_ROTATE,
+    DARK_MODE,
+    BATTERY_SAVER,
+    NFC,
+    SCREEN_TIMEOUT,
+    SOUND_SETTINGS,
+    DISPLAY_SETTINGS,
+    STORAGE_SETTINGS,
+    BATTERY_SETTINGS,
+    APPS_SETTINGS,
+    SECURITY_SETTINGS,
+    ACCESSIBILITY_SETTINGS,
+    ALL_SETTINGS
+}
+
+sealed class AgentAction {
+    data class OpenApp(val appName: String) : AgentAction()
+    data object CloseApp : AgentAction()
+    data object GoHome : AgentAction()
+    data object GoBack : AgentAction()
+    data object OpenRecents : AgentAction()
+    data object OpenNotifications : AgentAction()
+    data object OpenQuickSettings : AgentAction()
+    data object LockScreen : AgentAction()
+    data object TakeScreenshot : AgentAction()
+    data class Scroll(val direction: ScrollDirection, val amount: Int = 1) : AgentAction()
+    data class TapText(val targetText: String) : AgentAction()
+    data class TypeText(val text: String) : AgentAction()
+
+    data class ChangeSetting(
+        val setting: SettingType,
+        val action: SettingAction,
+        val value: Int? = null
+    ) : AgentAction()
+
+    data class CallContact(val target: String, val speakerOn: Boolean = false) : AgentAction()
+    data class SearchContact(val query: String) : AgentAction()
+    data class SendSms(val target: String, val message: String) : AgentAction()
+
+    data class AddHabit(val title: String, val reminderTime: String? = null) : AgentAction()
+    data class CompleteHabit(val title: String) : AgentAction()
+    data object ListHabits : AgentAction()
+
+    data class AddTask(val title: String, val dueLabel: String? = null) : AgentAction()
+    data class CompleteTask(val title: String) : AgentAction()
+    data class DeleteTask(val title: String) : AgentAction()
+    data object ListTasks : AgentAction()
+
+    data class AddCalendarEvent(
+        val title: String,
+        val hour: Int? = null,
+        val minute: Int = 0,
+        val dayOffset: Int = 0,
+        val durationMin: Int = 60,
+        val location: String? = null
+    ) : AgentAction()
+    data object ListCalendarEvents : AgentAction()
+
+    data class SetAlarm(val hour: Int, val minute: Int, val label: String? = null) : AgentAction()
+    data class SetTimer(val seconds: Int, val label: String? = null) : AgentAction()
+
+    data class OpenMap(val query: String, val navigate: Boolean = false) : AgentAction()
+    data class BrowseUrl(val urlOrQuery: String, val youtube: Boolean = false) : AgentAction()
+    data class Research(val query: String) : AgentAction()
+
+    data class Chat(val reply: String) : AgentAction()
+    data class Unknown(val rawText: String) : AgentAction()
+}
+
+data class ParsedCommand(
+    val action: AgentAction,
+    val language: DetectedLanguage,
+    val replyHint: String? = null,
+    val engine: String = "Local"
+)
+
+data class ExecutionResult(
+    val success: Boolean,
+    val reply: String,
+    val actionBadge: String,
+    val language: DetectedLanguage,
+    val engine: String,
+    val needsPermissionHint: String? = null
+)
+
+data class HabitItem(
+    val id: Long,
+    val title: String,
+    val streak: Int,
+    val completedToday: Boolean,
+    val reminderTime: String?,
+    val syncKey: String = "",
+    val lastCompletedDate: String? = null,
+    val updatedAt: Long = 0L,
+    val deleted: Boolean = false
+)
+
+data class TaskItem(
+    val id: Long,
+    val title: String,
+    val dueLabel: String?,
+    val isDone: Boolean,
+    val syncKey: String = "",
+    val updatedAt: Long = 0L,
+    val deleted: Boolean = false
+)
+
+data class ChatMessage(
+    val isUser: Boolean,
+    val text: String,
+    val meta: String = "",
+    val isError: Boolean = false
+)

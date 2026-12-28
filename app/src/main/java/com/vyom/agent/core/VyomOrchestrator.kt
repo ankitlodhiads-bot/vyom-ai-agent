@@ -1,0 +1,362 @@
+package com.vyom.agent.core
+
+import android.content.Context
+import com.vyom.agent.ai.GeminiBrain
+import com.vyom.agent.controllers.AppLauncher
+import com.vyom.agent.controllers.ContactCallController
+import com.vyom.agent.controllers.ProductivityController
+import com.vyom.agent.controllers.SettingsController
+import com.vyom.agent.data.VyomDatabase
+import com.vyom.agent.data.VyomPrefs
+import com.vyom.agent.model.AgentAction
+import com.vyom.agent.model.DetectedLanguage
+import com.vyom.agent.model.ExecutionResult
+import com.vyom.agent.model.ParsedCommand
+import com.vyom.agent.service.VyomAccessibilityService
+
+class VyomOrchestrator(
+    private val context: Context,
+    private val db: VyomDatabase,
+    private val prefs: VyomPrefs
+) {
+    private val gemini = GeminiBrain()
+    private val appLauncher = AppLauncher(context)
+    private val settingsController = SettingsController(context)
+    private val contactController = ContactCallController(context)
+    private val productivity = ProductivityController(context)
+
+    suspend fun handleCommand(
+        rawText: String,
+        onCallConfirmNeeded: ((target: String, speakerOn: Boolean) -> Unit)? = null
+    ): ExecutionResult {
+        val text = rawText.trim()
+
+        // Hybrid AI Brain: try Gemini function-calling if API key is set, else instant local parser
+        val parsed: ParsedCommand = if (prefs.geminiApiKey.isNotBlank()) {
+            gemini.interpret(text, prefs.geminiApiKey, prefs.geminiModel, prefs.languageMode)
+                ?: LocalCommandParser.parse(text, prefs.languageMode)
+        } else {
+            LocalCommandParser.parse(text, prefs.languageMode)
+        }
+
+        val result = execute(parsed, onCallConfirmNeeded)
+        db.logCommand(text, result.reply, result.language.name, result.engine, result.success)
+        if (result.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
+            com.vyom.agent.widget.VyomWidgetProvider.refreshAll(context)
+        }
+        return result
+    }
+
+    fun executeConfirmedCall(target: String, speakerOn: Boolean, lang: DetectedLanguage): ExecutionResult {
+        val (ok, detail, hint) = contactController.placeCall(target, speakerOn)
+        val reply = if (ok) {
+            LanguageDetector.pick(lang, "Calling $detail", "$detail को कॉल कर रहा हूँ", "$detail ko call laga raha hoon")
+        } else {
+            detail
+        }
+        return ExecutionResult(ok, reply, "CALL", lang, "Local", hint)
+    }
+
+    private suspend fun execute(
+        parsed: ParsedCommand,
+        onCallConfirmNeeded: ((String, Boolean) -> Unit)?
+    ): ExecutionResult {
+        val l = parsed.language
+        val eng = parsed.engine
+
+        return when (val a = parsed.action) {
+            is AgentAction.Chat -> ExecutionResult(true, a.reply, "CHAT", l, eng)
+
+            is AgentAction.OpenApp -> {
+                val (ok, label) = appLauncher.launch(a.appName)
+                val reply = if (ok) {
+                    LanguageDetector.pick(l, "Opening $label", "$label खोल रहा हूँ", "$label khol raha hoon")
+                } else {
+                    LanguageDetector.pick(
+                        l,
+                        "I couldn't find \"$label\" installed on your phone.",
+                        "मुझे आपके फ़ोन में \"$label\" ऐप नहीं मिला।",
+                        "Mujhe phone mein \"$label\" app nahi mila."
+                    )
+                }
+                ExecutionResult(ok, reply, "APP", l, eng)
+            }
+
+            AgentAction.CloseApp -> withAccessibility(l, eng, "CLOSE APP") { svc ->
+                val ok = svc.goHome()
+                ok to LanguageDetector.pick(l, "Closed app and returned home", "ऐप बंद करके होम पर आ गया", "App band kar diya, home screen par hoon")
+            }
+
+            AgentAction.GoHome -> withAccessibility(l, eng, "HOME") { svc ->
+                svc.goHome() to LanguageDetector.pick(l, "Going home", "होम स्क्रीन खोल रहा हूँ", "Home screen par ja raha hoon")
+            }
+
+            AgentAction.GoBack -> withAccessibility(l, eng, "BACK") { svc ->
+                svc.goBack() to LanguageDetector.pick(l, "Going back", "पीछे जा रहा हूँ", "Piche ja raha hoon")
+            }
+
+            AgentAction.OpenRecents -> withAccessibility(l, eng, "RECENTS") { svc ->
+                svc.openRecents() to LanguageDetector.pick(l, "Opening recent apps", "रीसेंट ऐप्स खोल रहा हूँ", "Recent apps khol raha hoon")
+            }
+
+            AgentAction.OpenNotifications -> withAccessibility(l, eng, "NOTIFICATIONS") { svc ->
+                svc.openNotifications() to LanguageDetector.pick(l, "Opening notifications", "नोटिफिकेशन खोल रहा हूँ", "Notifications khol raha hoon")
+            }
+
+            AgentAction.OpenQuickSettings -> withAccessibility(l, eng, "QUICK SETTINGS") { svc ->
+                svc.openQuickSettings() to LanguageDetector.pick(l, "Opening Quick Settings", "क्विक सेटिंग्स खोल रहा हूँ", "Quick settings khol raha hoon")
+            }
+
+            AgentAction.LockScreen -> withAccessibility(l, eng, "LOCK") { svc ->
+                svc.lockScreen() to LanguageDetector.pick(l, "Locking screen", "स्क्रीन लॉक कर रहा हूँ", "Screen lock kar raha hoon")
+            }
+
+            AgentAction.TakeScreenshot -> withAccessibility(l, eng, "SCREENSHOT") { svc ->
+                svc.takeScreenshotAction() to LanguageDetector.pick(l, "Taking screenshot", "स्क्रीनशॉट ले रहा हूँ", "Screenshot le raha hoon")
+            }
+
+            is AgentAction.Scroll -> withAccessibility(l, eng, "SCROLL ${a.direction}") { svc ->
+                svc.scroll(a.direction, a.amount) to LanguageDetector.pick(
+                    l,
+                    "Scrolling ${a.direction.name.lowercase()}",
+                    "${a.direction.name.lowercase()} स्क्रॉल कर रहा हूँ",
+                    "${a.direction.name.lowercase()} scroll kar raha hoon"
+                )
+            }
+
+            is AgentAction.TapText -> withAccessibility(l, eng, "TAP") { svc ->
+                val ok = svc.tapByText(a.targetText)
+                val msg = if (ok) {
+                    LanguageDetector.pick(l, "Tapped \"${a.targetText}\"", "\"${a.targetText}\" पर टैप किया", "\"${a.targetText}\" par tap kiya")
+                } else {
+                    LanguageDetector.pick(l, "Couldn't find \"${a.targetText}\" on screen", "स्क्रीन पर \"${a.targetText}\" नहीं मिला", "Screen par \"${a.targetText}\" nahi mila")
+                }
+                ok to msg
+            }
+
+            is AgentAction.TypeText -> withAccessibility(l, eng, "TYPE") { svc ->
+                val ok = svc.typeIntoFocused(a.text)
+                val msg = if (ok) "Typed: ${a.text}" else "Focus a text field first"
+                ok to msg
+            }
+
+            is AgentAction.ChangeSetting -> {
+                val out = settingsController.apply(a.setting, a.action, a.value)
+                ExecutionResult(out.ok, out.detail, "SETTING", l, eng, out.permissionHint)
+            }
+
+            is AgentAction.CallContact -> {
+                if (prefs.confirmBeforeCall && onCallConfirmNeeded != null) {
+                    onCallConfirmNeeded.invoke(a.target, a.speakerOn)
+                    ExecutionResult(
+                        true,
+                        LanguageDetector.pick(l, "Confirm calling ${a.target}", "${a.target} को कॉल करने की पुष्टि करें", "${a.target} ko call karne se pehle confirm karo"),
+                        "CALL CONFIRM",
+                        l,
+                        eng
+                    )
+                } else {
+                    executeConfirmedCall(a.target, a.speakerOn, l)
+                }
+            }
+
+            is AgentAction.SearchContact -> {
+                val matches = contactController.findContacts(a.query)
+                val reply = if (matches.isEmpty()) {
+                    LanguageDetector.pick(l, "No contacts found for \"${a.query}\"", "\"${a.query}\" के लिए कोई कॉन्टैक्ट नहीं मिला", "\"${a.query}\" ka contact nahi mila")
+                } else {
+                    matches.take(5).joinToString("\n") { "• ${it.name}: ${it.number}" }
+                }
+                ExecutionResult(matches.isNotEmpty(), reply, "CONTACT", l, eng)
+            }
+
+            is AgentAction.SendSms -> {
+                val (ok, msg) = contactController.composeSms(a.target, a.message)
+                ExecutionResult(ok, msg, "SMS", l, eng)
+            }
+
+            is AgentAction.AddHabit -> {
+                db.addHabit(a.title, a.reminderTime)
+                val reply = LanguageDetector.pick(
+                    l,
+                    "Habit added: \"${a.title}\"",
+                    "नई हैबिट जोड़ी गई: \"${a.title}\"",
+                    "Habit add ho gayi: \"${a.title}\""
+                )
+                ExecutionResult(true, reply, "HABIT+", l, eng)
+            }
+
+            is AgentAction.CompleteHabit -> {
+                val updated = db.completeHabitByName(a.title)
+                val reply = if (updated != null) {
+                    LanguageDetector.pick(
+                        l,
+                        "Done! \"${updated.title}\" streak is now ${updated.streak} day(s).",
+                        "शाबाश! \"${updated.title}\" पूरा हुआ (${updated.streak} दिन स्ट्रीक)।",
+                        "Badhiya! \"${updated.title}\" done (${updated.streak} day streak)."
+                    )
+                } else {
+                    "Habit not found: \"${a.title}\""
+                }
+                ExecutionResult(updated != null, reply, "HABIT ✓", l, eng)
+            }
+
+            AgentAction.ListHabits -> {
+                val habits = db.getHabits()
+                val reply = if (habits.isEmpty()) {
+                    LanguageDetector.pick(l, "No habits yet. Say \"add habit drink water\".", "अभी कोई हैबिट नहीं है।", "Abhi koi habit nahi hai. Bolo \"add habit drink water\".")
+                } else {
+                    habits.joinToString("\n") { "${if (it.completedToday) "✓" else "○"} ${it.title} (${it.streak}d)" }
+                }
+                ExecutionResult(true, reply, "HABITS", l, eng)
+            }
+
+            is AgentAction.AddTask -> {
+                db.addTask(a.title, a.dueLabel)
+                val due = if (a.dueLabel != null) " (${a.dueLabel})" else ""
+                val reply = LanguageDetector.pick(
+                    l,
+                    "Task added: \"${a.title}\"$due",
+                    "टास्क जोड़ा गया: \"${a.title}\"$due",
+                    "Task add ho gaya: \"${a.title}\"$due"
+                )
+                ExecutionResult(true, reply, "TASK+", l, eng)
+            }
+
+            is AgentAction.CompleteTask -> {
+                val t = db.completeTaskByName(a.title)
+                val reply = if (t != null) {
+                    LanguageDetector.pick(l, "Completed task: \"${t.title}\"", "टास्क पूरा हुआ: \"${t.title}\"", "Task complete: \"${t.title}\"")
+                } else "Task not found: \"${a.title}\""
+                ExecutionResult(t != null, reply, "TASK ✓", l, eng)
+            }
+
+            is AgentAction.DeleteTask -> {
+                val t = db.deleteTaskByName(a.title)
+                val reply = if (t != null) "Deleted task: \"${t.title}\"" else "Task not found: \"${a.title}\""
+                ExecutionResult(t != null, reply, "TASK-", l, eng)
+            }
+
+            AgentAction.ListTasks -> {
+                val tasks = db.getTasks()
+                val reply = if (tasks.isEmpty()) {
+                    LanguageDetector.pick(l, "No tasks yet.", "अभी कोई टास्क नहीं है।", "Abhi koi task nahi hai.")
+                } else {
+                    tasks.joinToString("\n") { "${if (it.isDone) "✓" else "•"} ${it.title}${it.dueLabel?.let { d -> " [$d]" } ?: ""}" }
+                }
+                ExecutionResult(true, reply, "TASKS", l, eng)
+            }
+
+            is AgentAction.AddCalendarEvent -> {
+                val ok = productivity.addCalendarEvent(a.title, a.hour, a.minute, a.dayOffset, a.durationMin, a.location)
+                val reply = if (ok) {
+                    LanguageDetector.pick(l, "Opening Calendar to save \"${a.title}\"", "\"${a.title}\" सेव करने के लिए कैलेंडर खोल रहा हूँ", "\"${a.title}\" ke liye calendar khol raha hoon")
+                } else "Could not open Calendar"
+                ExecutionResult(ok, reply, "CALENDAR", l, eng)
+            }
+
+            AgentAction.ListCalendarEvents -> {
+                val ok = productivity.openCalendar()
+                ExecutionResult(ok, LanguageDetector.pick(l, "Opening Calendar", "कैलेंडर खोल रहा हूँ", "Calendar khol raha hoon"), "CALENDAR", l, eng)
+            }
+
+            is AgentAction.SetAlarm -> {
+                val ok = productivity.setAlarm(a.hour, a.minute, a.label)
+                val timeStr = String.format("%02d:%02d", a.hour, a.minute)
+                val reply = if (ok) {
+                    LanguageDetector.pick(l, "Alarm set for $timeStr", "$timeStr का अलार्म सेट किया गया", "$timeStr ka alarm lag gaya")
+                } else "Could not set alarm"
+                ExecutionResult(ok, reply, "ALARM", l, eng)
+            }
+
+            is AgentAction.SetTimer -> {
+                val ok = productivity.setTimer(a.seconds, a.label)
+                val mins = a.seconds / 60
+                val secs = a.seconds % 60
+                val label = if (mins > 0) "${mins}m ${secs}s" else "${secs}s"
+                val reply = if (ok) {
+                    LanguageDetector.pick(l, "Timer started for $label", "$label का टाइमर शुरू किया", "$label ka timer chalu kar diya")
+                } else "Could not start timer"
+                ExecutionResult(ok, reply, "TIMER", l, eng)
+            }
+
+            is AgentAction.OpenMap -> {
+                val ok = productivity.openMap(a.query, a.navigate)
+                val verb = if (a.navigate) "Navigating to" else "Showing map for"
+                ExecutionResult(ok, "$verb ${a.query}", "MAPS", l, eng)
+            }
+
+            is AgentAction.BrowseUrl -> {
+                val ok = productivity.browse(a.urlOrQuery, a.youtube)
+                val label = if (a.youtube) "YouTube" else "Browser"
+                ExecutionResult(ok, "Opening $label for \"${a.urlOrQuery}\"", label.uppercase(), l, eng)
+            }
+
+            is AgentAction.Research -> {
+                val answer = if (prefs.geminiApiKey.isNotBlank()) {
+                    gemini.research(a.query, prefs.geminiApiKey, l, prefs.geminiModel)
+                } else null
+
+                val wiki = answer ?: productivity.fetchWikipediaSummary(a.query, l == DetectedLanguage.HINDI)
+                if (!wiki.isNullOrBlank()) {
+                    val usedEngine = if (answer != null) "Gemini" else "Wikipedia"
+                    ExecutionResult(true, wiki, "RESEARCH", l, usedEngine)
+                } else {
+                    productivity.browse(a.query, youtube = false)
+                    ExecutionResult(
+                        true,
+                        LanguageDetector.pick(
+                            l,
+                            "Searching the web for \"${a.query}\"",
+                            "\"${a.query}\" वेब पर खोज रहा हूँ",
+                            "\"${a.query}\" web par search kar raha hoon"
+                        ),
+                        "RESEARCH",
+                        l,
+                        eng
+                    )
+                }
+            }
+
+            is AgentAction.Unknown -> {
+                // If user has Gemini key, we already tried Gemini; otherwise offer helpful guidance + web option
+                ExecutionResult(
+                    false,
+                    LanguageDetector.pick(
+                        l,
+                        "I didn't recognize that command yet. Add a Gemini API key in Settings for full free-form AI understanding, or say things like \"call Rahul\", \"Wi-Fi off\", \"scroll down\", \"add habit walk\", \"research AI\".",
+                        "यह कमांड समझ नहीं आया। पूरी एआई समझ के लिए सेटिंग्स में Gemini API key जोड़ें, या कहें: \"मम्मी को कॉल करो\", \"टॉर्च चालू करो\", \"नीचे स्क्रॉल करो\"।",
+                        "Yeh command abhi samajh nahi aaya. Settings mein Gemini API key daal do free-form AI ke liye, ya bolo: \"Rahul ko call karo\", \"torch jalao\", \"niche scroll karo\", \"add habit running\"."
+                    ),
+                    "HELP",
+                    l,
+                    eng
+                )
+            }
+        }
+    }
+
+    private fun withAccessibility(
+        lang: DetectedLanguage,
+        engine: String,
+        badge: String,
+        block: (VyomAccessibilityService) -> Pair<Boolean, String>
+    ): ExecutionResult {
+        val svc = VyomAccessibilityService.instance
+            ?: return ExecutionResult(
+                false,
+                LanguageDetector.pick(
+                    lang,
+                    "Enable \"Vyom Phone Control\" in Accessibility settings to control apps & scroll.",
+                    "ऐप्स कंट्रोल और स्क्रॉल करने के लिए Accessibility सेटिंग्स में \"Vyom Phone Control\" चालू करें।",
+                    "Apps control aur scroll ke liye Accessibility settings mein \"Vyom Phone Control\" ON karo."
+                ),
+                badge,
+                lang,
+                engine,
+                needsPermissionHint = "Enable Vyom Accessibility Service"
+            )
+        val (ok, msg) = block(svc)
+        return ExecutionResult(ok, msg, badge, lang, engine)
+    }
+}
