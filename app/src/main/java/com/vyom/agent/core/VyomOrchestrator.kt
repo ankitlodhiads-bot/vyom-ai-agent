@@ -31,20 +31,64 @@ class VyomOrchestrator(
     ): ExecutionResult {
         val text = rawText.trim()
 
-        // Hybrid AI Brain: try Gemini function-calling if API key is set, else instant local parser
-        val parsed: ParsedCommand = if (prefs.geminiApiKey.isNotBlank()) {
-            gemini.interpret(text, prefs.geminiApiKey, prefs.geminiModel, prefs.languageMode)
-                ?: LocalCommandParser.parse(text, prefs.languageMode)
+        // Hybrid AI Brain: try Gemini multi-tool function calling if API key is set, else local multi-task parser
+        val commands: List<ParsedCommand> = if (prefs.geminiApiKey.isNotBlank()) {
+            gemini.interpretMulti(text, prefs.geminiApiKey, prefs.geminiModel, prefs.languageMode)
+                ?.takeIf { it.isNotEmpty() }
+                ?: LocalCommandParser.parseMulti(text, prefs.languageMode)
         } else {
-            LocalCommandParser.parse(text, prefs.languageMode)
+            LocalCommandParser.parseMulti(text, prefs.languageMode)
         }
 
-        val result = execute(parsed, onCallConfirmNeeded)
-        db.logCommand(text, result.reply, result.language.name, result.engine, result.success)
-        if (result.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
+        if (commands.size == 1) {
+            val result = execute(commands.first(), onCallConfirmNeeded)
+            db.logCommand(text, result.reply, result.language.name, result.engine, result.success)
+            if (result.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
+                com.vyom.agent.widget.VyomWidgetProvider.refreshAll(context)
+            }
+            return result
+        }
+
+        // Execute multi-task sequence with smart pause when launching an app before scrolling/tapping
+        val results = mutableListOf<ExecutionResult>()
+        var plannerChanged = false
+        for (i in commands.indices) {
+            val cmd = commands[i]
+            if (i > 0) {
+                val prev = commands[i - 1].action
+                val prevLaunchedUi = prev is AgentAction.OpenApp || prev is AgentAction.BrowseUrl || prev is AgentAction.OpenMap
+                val curNeedsUi = cmd.action is AgentAction.Scroll || cmd.action is AgentAction.TapText || cmd.action is AgentAction.TypeText
+                if (prevLaunchedUi && curNeedsUi) {
+                    kotlinx.coroutines.delay(1100L)
+                } else {
+                    kotlinx.coroutines.delay(250L)
+                }
+            }
+            val r = execute(cmd, onCallConfirmNeeded)
+            results.add(r)
+            if (r.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
+                plannerChanged = true
+            }
+        }
+
+        if (plannerChanged) {
             com.vyom.agent.widget.VyomWidgetProvider.refreshAll(context)
         }
-        return result
+
+        val combinedReply = results.mapIndexed { idx, r -> "${idx + 1}. ${r.reply}" }.joinToString("\n")
+        val allOk = results.all { it.success }
+        val firstHint = results.firstNotNullOfOrNull { it.needsPermissionHint }
+        val primary = results.first()
+        val combined = ExecutionResult(
+            success = allOk,
+            reply = combinedReply,
+            actionBadge = "MULTI (${results.size})",
+            language = primary.language,
+            engine = primary.engine,
+            needsPermissionHint = firstHint
+        )
+        db.logCommand(text, combined.reply, combined.language.name, combined.engine, combined.success)
+        return combined
     }
 
     fun executeConfirmedCall(target: String, speakerOn: Boolean, lang: DetectedLanguage): ExecutionResult {

@@ -9,18 +9,98 @@ import com.vyom.agent.model.SettingType
 
 object LocalCommandParser {
 
-    fun parse(rawInput: String, preferredMode: LanguageMode = LanguageMode.AUTO): ParsedCommand {
+    private val multiSplitRegex = Regex(
+        """(?:\s*;\s*|\s*,\s*|\s+&\s+|\s+(?:and\s+then|after\s+that|uske\s+baad|phir|fir|then|and|aur|उसके\s+बाद|फिर|और)\s+)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val leadingFillerRegex = Regex(
+        """^(?:please|pls|kindly|also|then|and|now|just|ab|phir|fir|aur|jara|zara|जरा|कृपया|और|फिर|अब)\s+""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun parseMulti(rawInput: String, preferredMode: LanguageMode = LanguageMode.AUTO): List<ParsedCommand> {
         val original = rawInput.trim()
-        val lang = LanguageDetector.detect(original, preferredMode)
         if (original.isEmpty()) {
-            return ParsedCommand(AgentAction.Unknown(original), lang)
+            return listOf(ParsedCommand(AgentAction.Unknown(original), LanguageDetector.detect(original, preferredMode)))
         }
 
-        // Normalize common punctuation & wake word prefix ("vyom", "hey vyom", "व्योम", "सुनो व्योम")
-        val cleaned = original
+        val cleaned = stripWakeWord(original)
+        val segments = cleaned.split(multiSplitRegex)
+            .map { it.replace(leadingFillerRegex, "").trim() }
+            .filter { it.isNotBlank() }
+
+        if (segments.size >= 2) {
+            val parsedParts = segments.map { seg -> parseSingle(seg, preferredMode) }
+            val knownCount = parsedParts.count { it.action !is AgentAction.Unknown }
+            // Only split if at least 2 parts are real commands (so "add task buy milk and eggs" stays 1 task!)
+            if (knownCount >= 2 && parsedParts.all { it.action !is AgentAction.Unknown }) {
+                return coalesceActions(parsedParts)
+            }
+            // Handle partial valid chains like "open youtube and search best camera" where all parts parse
+            if (knownCount >= 2 && parsedParts.first().action !is AgentAction.Research &&
+                parsedParts.first().action !is AgentAction.AddTask &&
+                parsedParts.first().action !is AgentAction.AddHabit &&
+                parsedParts.first().action !is AgentAction.SendSms
+            ) {
+                return coalesceActions(parsedParts.filter { it.action !is AgentAction.Unknown })
+            }
+        }
+
+        return listOf(parseSingle(cleaned, preferredMode))
+    }
+
+    private fun coalesceActions(list: List<ParsedCommand>): List<ParsedCommand> {
+        if (list.size < 2) return list
+        val result = mutableListOf<ParsedCommand>()
+        var i = 0
+        while (i < list.size) {
+            val cur = list[i]
+            val next = list.getOrNull(i + 1)
+            if (cur.action is AgentAction.OpenApp && next != null) {
+                val app = cur.action.appName.lowercase().trim()
+                if (next.action is AgentAction.BrowseUrl && !next.action.youtube) {
+                    when {
+                        app in setOf("youtube", "yt", "यूट्यूब") -> {
+                            result.add(next.copy(action = AgentAction.BrowseUrl(next.action.urlOrQuery, youtube = true)))
+                            i += 2
+                            continue
+                        }
+                        app in setOf("maps", "google maps", "map", "मैप") -> {
+                            result.add(next.copy(action = AgentAction.OpenMap(next.action.urlOrQuery, navigate = false)))
+                            i += 2
+                            continue
+                        }
+                        app in setOf("chrome", "browser", "google", "क्रोम") -> {
+                            result.add(next)
+                            i += 2
+                            continue
+                        }
+                    }
+                }
+            }
+            result.add(cur)
+            i++
+        }
+        return result
+    }
+
+    private fun stripWakeWord(original: String): String {
+        return original
             .replace(Regex("^(hey|hi|hello|ok|okay|suno|सुनो|अरे|are)?\\s*(vyom|व्योम)[,:!।\\s]*", RegexOption.IGNORE_CASE), "")
             .trim()
             .ifEmpty { original }
+    }
+
+    fun parse(rawInput: String, preferredMode: LanguageMode = LanguageMode.AUTO): ParsedCommand {
+        return parseSingle(stripWakeWord(rawInput.trim()), preferredMode)
+    }
+
+    private fun parseSingle(cleaned: String, preferredMode: LanguageMode = LanguageMode.AUTO): ParsedCommand {
+        val lang = LanguageDetector.detect(cleaned, preferredMode)
+        if (cleaned.isEmpty()) {
+            return ParsedCommand(AgentAction.Unknown(cleaned), lang)
+        }
 
         val lower = cleaned.lowercase().replace(Regex("\\s+"), " ").trim()
 
@@ -360,7 +440,7 @@ object LocalCommandParser {
 
     private fun isKnownSettingPhrase(lower: String): Boolean {
         val keywords = listOf(
-            "wifi", "wi-fi", "वाईफाई", "bluetooth", "ब्लूटूथ", "flashlight", "torch", "batti", "टॉर्च",
+            "wifi", "wi-fi", "वाईफाई", "bluetooth", "ब्लूटूथ", "flashlight", "torch", "batti", "light", "टॉर्च", "लाइट", "बत्ती",
             "brightness", "roshni", "ब्राइटनेस", "volume", "awaz", "awaaz", "sound", "वॉल्यूम", "आवाज़",
             "dnd", "do not disturb", "silent", "mute", "vibrate", "hotspot", "हॉटस्पॉट",
             "airplane", "flight mode", "mobile data", "internet", "location", "gps",
@@ -372,10 +452,10 @@ object LocalCommandParser {
     private fun parseSetting(lower: String): AgentAction? {
         val number = Regex("(\\d{1,3})\\s*%?").find(lower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
 
-        val wantsOff = Regex("\\b(off|disable|band|close|stop|turn off|shut)\\b").containsMatchIn(lower) ||
-            lower.contains("बंद") || lower.contains("हटाओ") || lower.contains("ऑफ")
-        val wantsOn = Regex("\\b(on|enable|chalu|start|jalao|turn on|activate)\\b").containsMatchIn(lower) ||
-            lower.contains("चालू") || lower.contains("जलाओ") || lower.contains("ऑन")
+        val wantsOff = Regex("\\b(off|disable|band|close|stop|turn off|shut|bujhao)\\b").containsMatchIn(lower) ||
+            lower.contains("बंद") || lower.contains("हटाओ") || lower.contains("ऑफ") || lower.contains("बुझाओ")
+        val wantsOn = Regex("\\b(on|enable|chalu|start|jalao|turn on|activate|open)\\b").containsMatchIn(lower) ||
+            lower.contains("चालू") || lower.contains("जलाओ") || lower.contains("ऑन") || lower.contains("खोलो")
         val wantsIncrease = Regex("\\b(increase|up|raise|boost|max|full|badhao|badha|jyada|zyada|tez)\\b").containsMatchIn(lower) ||
             lower.contains("बढ़ाओ") || lower.contains("ज्यादा") || lower.contains("तेज़")
         val wantsDecrease = Regex("\\b(decrease|down|lower|dim|reduce|kam|ghatao|dheema|dhima)\\b").containsMatchIn(lower) ||
@@ -389,10 +469,17 @@ object LocalCommandParser {
             else -> SettingAction.TOGGLE
         }
 
-        // Flashlight / Torch
-        if (lower.contains("flashlight") || lower.contains("torch") || lower.contains("flash light") ||
-            lower.contains("batti") || lower.contains("टॉर्च") || lower.contains("बत्ती") || lower.contains("फ्लैशलाइट")
-        ) {
+        val mentionsScreenLight = lower.contains("screen") || lower.contains("display") ||
+            lower.contains("स्क्रीन") || lower.contains("डिस्प्ले")
+        val mentionsLight = lower.contains("light") || lower.contains("लाइट")
+
+        // Flashlight / Torch (including "light on", "light off", "light jalao", "light band karo", "phone ki light")
+        val explicitTorch = lower.contains("flashlight") || lower.contains("torch") || lower.contains("flash light") ||
+            lower.contains("batti") || lower.contains("टॉर्च") || lower.contains("बत्ती") || lower.contains("फ्लैशलाइट") ||
+            lower.contains("flash")
+        val lightMeansTorch = mentionsLight && !mentionsScreenLight && number == null && !wantsIncrease && !wantsDecrease
+
+        if (explicitTorch || lightMeansTorch) {
             return AgentAction.ChangeSetting(SettingType.FLASHLIGHT, onOffToggle())
         }
 
@@ -400,7 +487,9 @@ object LocalCommandParser {
         if (lower.contains("auto brightness") || lower.contains("adaptive brightness")) {
             return AgentAction.ChangeSetting(SettingType.AUTO_BRIGHTNESS, onOffToggle())
         }
-        if (lower.contains("brightness") || lower.contains("roshni") || lower.contains("light") || lower.contains("ब्राइटनेस") || lower.contains("रोशनी")) {
+        if (lower.contains("brightness") || lower.contains("roshni") || lower.contains("ब्राइटनेस") || lower.contains("रोशनी") ||
+            (mentionsLight && (mentionsScreenLight || number != null || wantsIncrease || wantsDecrease))
+        ) {
             val act = when {
                 number != null -> SettingAction.SET
                 wantsMax -> SettingAction.SET
@@ -562,8 +651,18 @@ object LocalCommandParser {
         Regex("^((?:https?://)?[a-z0-9-]+\\.[a-z]{2,}(?:/\\S*)?)\\s+(?:kholo|browse\\s+karo)$").find(lower)?.let {
             return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = false)
         }
-        // YouTube search
+        // YouTube search (all common EN/HI/Hinglish phrasings)
         Regex("^(?:play|search\\s+youtube\\s+for|youtube\\s+search|youtube\\s+par\\s+search\\s+karo|youtube\\s+pe\\s+chalao)\\s+(.+)$").find(lower)?.let {
+            return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = true)
+        }
+        Regex("^(?:search\\s+)?(.+?)\\s+(?:on|in)\\s+youtube$").find(lower)?.let {
+            val q = it.groupValues[1].replace(Regex("^(?:for|about)\\s+"), "").trim()
+            if (q.isNotBlank()) return AgentAction.BrowseUrl(q, youtube = true)
+        }
+        Regex("^youtube\\s+(?:par|pe|mein|me)\\s+(.+?)\\s+(?:search|dhundo|chalao)(?:\\s+karo)?$").find(lower)?.let {
+            return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = true)
+        }
+        Regex("^यूट्यूब\\s+(?:पर|पे|में)\\s+(.+?)\\s+(?:सर्च\\s*करो|खोजो|चलाओ)$").find(original)?.let {
             return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = true)
         }
         // Web search

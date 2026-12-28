@@ -31,7 +31,14 @@ class GeminiBrain {
         apiKey: String,
         model: String = "gemini-2.5-flash",
         preferredMode: LanguageMode = LanguageMode.AUTO
-    ): ParsedCommand? = withContext(Dispatchers.IO) {
+    ): ParsedCommand? = interpretMulti(userText, apiKey, model, preferredMode)?.firstOrNull()
+
+    suspend fun interpretMulti(
+        userText: String,
+        apiKey: String,
+        model: String = "gemini-2.5-flash",
+        preferredMode: LanguageMode = LanguageMode.AUTO
+    ): List<ParsedCommand>? = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) return@withContext null
         val lang = LanguageDetector.detect(userText, preferredMode)
 
@@ -39,9 +46,12 @@ class GeminiBrain {
             You are Vyom, a personal AI phone-control agent for an Android user.
             You fluently understand English, Hindi (Devanagari), and Hinglish (Romanized Hindi).
             Always mirror the user's language (English, Hindi, or Hinglish) in replies and concise confirmation messages.
-            Prefer calling the most accurate tool function for any phone command, app launch/close/scroll/tap/type,
-            device setting toggle/adjustment, contact voice call, SMS, habit, task, calendar event, alarm, timer,
-            Google Maps navigation, web browse, or research request.
+            When the user asks for MULTIPLE tasks in one sentence (e.g. "open youtube and search best camera",
+            "light on and volume 70%", "torch jalao aur wifi band karo"), emit MULTIPLE function calls in exact order!
+            Important shortcuts:
+            - "light on", "light off", "light jalao", "light band karo", "batti" mean FLASHLIGHT (torch), NOT brightness.
+              Only use BRIGHTNESS for "brightness", "roshni", "screen light", or numeric % / increase / decrease.
+            - For "open YouTube and search X", call browse_url(url_or_query=X, youtube=true).
             If the user just chats or asks a general question, reply directly in their language.
         """.trimIndent()
 
@@ -69,7 +79,7 @@ class GeminiBrain {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@runCatching null
                 val body = response.body?.string() ?: return@runCatching null
-                parseGeminiResponse(body, lang)
+                parseGeminiResponseMulti(body, lang)
             }
         }.getOrNull()
     }
@@ -118,13 +128,14 @@ class GeminiBrain {
         }.getOrNull()
     }
 
-    private fun parseGeminiResponse(body: String, lang: DetectedLanguage): ParsedCommand? {
+    private fun parseGeminiResponseMulti(body: String, lang: DetectedLanguage): List<ParsedCommand>? {
         val root = JSONObject(body)
         val parts = root.optJSONArray("candidates")
             ?.optJSONObject(0)
             ?.optJSONObject("content")
             ?.optJSONArray("parts") ?: return null
 
+        val calls = mutableListOf<ParsedCommand>()
         for (i in 0 until parts.length()) {
             val part = parts.optJSONObject(i) ?: continue
             val fc = part.optJSONObject("functionCall")
@@ -134,14 +145,15 @@ class GeminiBrain {
                 val action = mapFunctionCall(name, args)
                 if (action != null) {
                     val hint = args.optString("reply").takeIf { it.isNotBlank() }
-                    return ParsedCommand(action, lang, hint, engine = "Gemini")
+                    calls.add(ParsedCommand(action, lang, hint, engine = "Gemini"))
                 }
             }
         }
+        if (calls.isNotEmpty()) return calls
 
         val text = parts.optJSONObject(0)?.optString("text")?.trim().orEmpty()
         return if (text.isNotEmpty()) {
-            ParsedCommand(AgentAction.Chat(text), lang, text, engine = "Gemini")
+            listOf(ParsedCommand(AgentAction.Chat(text), lang, text, engine = "Gemini"))
         } else null
     }
 

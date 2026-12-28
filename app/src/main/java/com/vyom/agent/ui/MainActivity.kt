@@ -150,8 +150,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun setupQuickChips() {
         val samples = listOf(
-            "Torch jalao",
-            "Wi-Fi settings",
+            "Light on",
+            "Open YouTube and search best camera",
+            "Light off aur Wi-Fi band karo",
             "Scroll down",
             "Rahul ko call karo",
             "मम्मी को कॉल करो",

@@ -109,4 +109,81 @@ class VyomParserTest {
         val yt = LocalCommandParser.parse("search youtube for lo-fi songs").action as AgentAction.BrowseUrl
         assertTrue(yt.youtube)
     }
+
+    @Test
+    fun mapsLightOnOffToTorchAndScreenLightToBrightness() {
+        val lightOn = LocalCommandParser.parse("light on").action as AgentAction.ChangeSetting
+        assertEquals(SettingType.FLASHLIGHT, lightOn.setting)
+        assertEquals(SettingAction.ON, lightOn.action)
+
+        val lightOff = LocalCommandParser.parse("light off").action as AgentAction.ChangeSetting
+        assertEquals(SettingType.FLASHLIGHT, lightOff.setting)
+        assertEquals(SettingAction.OFF, lightOff.action)
+
+        val lightJalao = LocalCommandParser.parse("light jalao").action as AgentAction.ChangeSetting
+        assertEquals(SettingType.FLASHLIGHT, lightJalao.setting)
+        assertEquals(SettingAction.ON, lightJalao.action)
+
+        val lightHi = LocalCommandParser.parse("लाइट बंद करो").action as AgentAction.ChangeSetting
+        assertEquals(SettingType.FLASHLIGHT, lightHi.setting)
+        assertEquals(SettingAction.OFF, lightHi.action)
+
+        val screenLight = LocalCommandParser.parse("screen light 50%").action as AgentAction.ChangeSetting
+        assertEquals(SettingType.BRIGHTNESS, screenLight.setting)
+        assertEquals(SettingAction.SET, screenLight.action)
+        assertEquals(50, screenLight.value)
+
+        val lightUp = LocalCommandParser.parse("light badhao").action as AgentAction.ChangeSetting
+        assertEquals(SettingType.BRIGHTNESS, lightUp.setting)
+        assertEquals(SettingAction.INCREASE, lightUp.action)
+    }
+
+    @Test
+    fun parsesMultiTaskAndCoalescedCommands() {
+        // "open youtube and search best camera" -> directly opens YouTube search
+        val ytChain = LocalCommandParser.parseMulti("open youtube and search best camera")
+        assertEquals(1, ytChain.size)
+        val ytAction = ytChain[0].action as AgentAction.BrowseUrl
+        assertTrue(ytAction.youtube)
+        assertEquals("best camera", ytAction.urlOrQuery)
+
+        // Hindi multi-task YouTube search
+        val ytHi = LocalCommandParser.parseMulti("यूट्यूब खोलो और बेस्ट कैमरा सर्च करो")
+        assertEquals(1, ytHi.size)
+        val ytHiAction = ytHi[0].action as AgentAction.BrowseUrl
+        assertTrue(ytHiAction.youtube)
+        assertEquals("बेस्ट कैमरा", ytHiAction.urlOrQuery)
+
+        // 3-step chain: YouTube search + scroll down
+        val ytScroll = LocalCommandParser.parseMulti("open youtube and search best camera and scroll down")
+        assertEquals(2, ytScroll.size)
+        assertTrue((ytScroll[0].action as AgentAction.BrowseUrl).youtube)
+        assertEquals(ScrollDirection.DOWN, (ytScroll[1].action as AgentAction.Scroll).direction)
+
+        // Two settings in Hinglish
+        val twoSettings = LocalCommandParser.parseMulti("light on aur wifi band karo")
+        assertEquals(2, twoSettings.size)
+        assertEquals(SettingType.FLASHLIGHT, (twoSettings[0].action as AgentAction.ChangeSetting).setting)
+        assertEquals(SettingAction.ON, (twoSettings[0].action as AgentAction.ChangeSetting).action)
+        assertEquals(SettingType.WIFI, (twoSettings[1].action as AgentAction.ChangeSetting).setting)
+        assertEquals(SettingAction.OFF, (twoSettings[1].action as AgentAction.ChangeSetting).action)
+
+        // Three tasks chained with phir / aur
+        val three = LocalCommandParser.parseMulti("torch jalao phir brightness 70% aur volume 50%")
+        assertEquals(3, three.size)
+        assertEquals(SettingType.FLASHLIGHT, (three[0].action as AgentAction.ChangeSetting).setting)
+        assertEquals(SettingType.BRIGHTNESS, (three[1].action as AgentAction.ChangeSetting).setting)
+        assertEquals(SettingType.VOLUME_MEDIA, (three[2].action as AgentAction.ChangeSetting).setting)
+
+        // Two planner actions
+        val planner = LocalCommandParser.parseMulti("add habit morning walk and add task buy milk")
+        assertEquals(2, planner.size)
+        assertTrue(planner[0].action is AgentAction.AddHabit)
+        assertTrue(planner[1].action is AgentAction.AddTask)
+
+        // Safeguard: single task containing "and" stays ONE task
+        val singleTask = LocalCommandParser.parseMulti("add task buy milk and eggs")
+        assertEquals(1, singleTask.size)
+        assertTrue(singleTask[0].action is AgentAction.AddTask)
+    }
 }
