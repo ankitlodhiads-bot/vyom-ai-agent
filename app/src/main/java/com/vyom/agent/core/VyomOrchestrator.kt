@@ -41,10 +41,14 @@ class VyomOrchestrator(
         }
 
         if (commands.size == 1) {
-            val result = execute(commands.first(), onCallConfirmNeeded)
+            val cmd = commands.first()
+            val result = execute(cmd, onCallConfirmNeeded)
             db.logCommand(text, result.reply, result.language.name, result.engine, result.success)
             if (result.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
                 com.vyom.agent.widget.VyomWidgetProvider.refreshAll(context)
+            }
+            if (result.success && launchesExternalUi(cmd.action)) {
+                maybeShowFloatingBubble(result.reply)
             }
             return result
         }
@@ -52,11 +56,12 @@ class VyomOrchestrator(
         // Execute multi-task sequence with smart pause when launching an app before scrolling/tapping
         val results = mutableListOf<ExecutionResult>()
         var plannerChanged = false
+        var launchedExternal = false
         for (i in commands.indices) {
             val cmd = commands[i]
             if (i > 0) {
                 val prev = commands[i - 1].action
-                val prevLaunchedUi = prev is AgentAction.OpenApp || prev is AgentAction.BrowseUrl || prev is AgentAction.OpenMap
+                val prevLaunchedUi = launchesExternalUi(prev)
                 val curNeedsUi = cmd.action is AgentAction.Scroll || cmd.action is AgentAction.TapText || cmd.action is AgentAction.TypeText
                 if (prevLaunchedUi && curNeedsUi) {
                     kotlinx.coroutines.delay(1100L)
@@ -66,6 +71,9 @@ class VyomOrchestrator(
             }
             val r = execute(cmd, onCallConfirmNeeded)
             results.add(r)
+            if (r.success && launchesExternalUi(cmd.action)) {
+                launchedExternal = true
+            }
             if (r.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
                 plannerChanged = true
             }
@@ -73,6 +81,9 @@ class VyomOrchestrator(
 
         if (plannerChanged) {
             com.vyom.agent.widget.VyomWidgetProvider.refreshAll(context)
+        }
+        if (launchedExternal) {
+            maybeShowFloatingBubble(results.last().reply)
         }
 
         val combinedReply = results.mapIndexed { idx, r -> "${idx + 1}. ${r.reply}" }.joinToString("\n")
@@ -89,6 +100,19 @@ class VyomOrchestrator(
         )
         db.logCommand(text, combined.reply, combined.language.name, combined.engine, combined.success)
         return combined
+    }
+
+    private fun launchesExternalUi(action: AgentAction): Boolean =
+        action is AgentAction.OpenApp || action is AgentAction.BrowseUrl || action is AgentAction.OpenMap
+
+    private fun maybeShowFloatingBubble(statusHint: String) {
+        if (!prefs.floatingBubbleEnabled) return
+        if (!android.provider.Settings.canDrawOverlays(context)) return
+        if (!com.vyom.agent.service.VyomFloatingService.isRunning) {
+            com.vyom.agent.service.VyomFloatingService.start(context, statusHint)
+        } else {
+            com.vyom.agent.service.VyomFloatingService.instance?.showStatus(statusHint, autoHideMs = 3000L)
+        }
     }
 
     fun executeConfirmedCall(target: String, speakerOn: Boolean, lang: DetectedLanguage): ExecutionResult {

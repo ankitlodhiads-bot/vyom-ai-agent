@@ -42,6 +42,7 @@ import com.vyom.agent.model.ChatMessage
 import com.vyom.agent.model.DetectedLanguage
 import com.vyom.agent.model.LanguageMode
 import com.vyom.agent.service.VyomAccessibilityService
+import com.vyom.agent.service.VyomFloatingService
 import com.vyom.agent.service.VyomWakeWordService
 import com.vyom.agent.sync.CloudSyncManager
 import com.vyom.agent.widget.VyomWidgetProvider
@@ -651,6 +652,39 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             skipNextHomeReset = true
             startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
         }
+        binding.btnPermOverlay.setOnClickListener {
+            skipNextHomeReset = true
+            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            startActivity(intent)
+        }
+
+        binding.switchFloatingBubble.isChecked = prefs.floatingBubbleEnabled
+        binding.switchFloatingBubble.setOnCheckedChangeListener { _, isChecked ->
+            prefs.floatingBubbleEnabled = isChecked
+            if (!isChecked) {
+                VyomFloatingService.stop(this)
+            } else if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Tap 'Allow Display Over Other Apps' to enable the bubble", Toast.LENGTH_SHORT).show()
+            }
+            updateWakeAndSyncStatus()
+        }
+
+        binding.btnShowBubbleNow.setOnClickListener {
+            if (!Settings.canDrawOverlays(this)) {
+                skipNextHomeReset = true
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                Toast.makeText(this, "Allow 'Display over other apps' first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (VyomFloatingService.isRunning) {
+                VyomFloatingService.stop(this)
+            } else {
+                prefs.floatingBubbleEnabled = true
+                binding.switchFloatingBubble.isChecked = true
+                VyomFloatingService.start(this, "Vyom ready! Tap orb anytime.")
+            }
+            updateWakeAndSyncStatus()
+        }
     }
 
     private fun saveAllSettings() {
@@ -662,12 +696,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         prefs.cloudSyncUrl = binding.etCloudUrl.text.toString()
         prefs.cloudAuthToken = binding.etCloudToken.text.toString()
         prefs.autoSyncEnabled = binding.switchAutoSync.isChecked
+        prefs.floatingBubbleEnabled = binding.switchFloatingBubble.isChecked
         refreshEngineBadge()
     }
 
     private fun updateWakeAndSyncStatus() {
+        val overlayOk = Settings.canDrawOverlays(this)
+        val bubbleState = when {
+            !overlayOk -> "Needs 'Display over other apps' permission"
+            VyomFloatingService.isRunning -> "Active on screen"
+            prefs.floatingBubbleEnabled -> "Ready (auto-shows when opening apps)"
+            else -> "Off"
+        }
+        binding.tvBubbleStatus.text = "Status: $bubbleState"
+
         val wakeState = if (VyomWakeWordService.isRunning || prefs.wakeWordEnabled) "Active" else "Off"
-        binding.tvWakeStatus.text = "Status: $wakeState — listening for custom wake phrases (e.g. \"Hey Vyom torch jalao\")."
+        binding.tvWakeStatus.text = "Status: $wakeState — say \"Hey Vyom\" over YouTube/apps to give follow-up commands without going back."
 
         val lastTs = prefs.lastSyncTimestamp
         if (lastTs > 0L) {
@@ -699,10 +743,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val acc = VyomAccessibilityService.isEnabled
         val writeSys = Settings.System.canWrite(this)
         val dnd = (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).isNotificationPolicyAccessGranted
+        val overlay = Settings.canDrawOverlays(this)
 
         binding.tvPermStatus.text = buildString {
             appendLine("Microphone: ${mark(mic)}   Contacts: ${mark(contacts)}   Call: ${mark(call)}")
             appendLine("Accessibility: ${mark(acc)}   Write Settings: ${mark(writeSys)}   DND: ${mark(dnd)}")
+            appendLine("Overlay Bubble: ${mark(overlay)}")
         }.trim()
     }
 

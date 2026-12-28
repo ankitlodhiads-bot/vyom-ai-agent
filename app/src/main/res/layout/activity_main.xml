@@ -442,6 +442,59 @@
                         android:layout_marginTop="6dp"
                         android:text="Allow Do Not Disturb / Mute Control"
                         android:textAllCaps="false" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnPermOverlay"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="6dp"
+                        android:text="Allow Display Over Other Apps (Side Bubble)"
+                        android:textAllCaps="false" />
+                </LinearLayout>
+
+                <!-- Floating Side Bubble Card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Floating Side Bubble (Over YouTube &amp; Apps)"
+                        android:textColor="@color/vyom_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvBubbleStatus"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Keeps a tiny draggable Vyom orb on the side edge of your screen so you can give follow-up commands without leaving YouTube or other apps."
+                        android:textColor="@color/vyom_text_muted"
+                        android:textSize="12sp" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchFloatingBubble"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="Auto-show bubble when opening apps"
+                        android:textColor="@color/vyom_text" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnShowBubbleNow"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="6dp"
+                        android:text="Show / Hide Floating Bubble Now"
+                        android:textAllCaps="false" />
                 </LinearLayout>
 
                 <!-- Wake-Word Card -->

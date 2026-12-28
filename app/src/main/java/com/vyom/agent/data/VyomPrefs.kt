@@ -58,4 +58,9 @@ class VyomPrefs(context: Context) {
     var lastSyncTimestamp: Long
         get() = prefs.getLong("last_sync_ts", 0L)
         set(value) = prefs.edit().putLong("last_sync_ts", value).apply()
+
+    // Floating side bubble overlay (defaults ON once user grants Display over other apps)
+    var floatingBubbleEnabled: Boolean
+        get() = prefs.getBoolean("floating_bubble_enabled", true)
+        set(value) = prefs.edit().putBoolean("floating_bubble_enabled", value).apply()
 }
