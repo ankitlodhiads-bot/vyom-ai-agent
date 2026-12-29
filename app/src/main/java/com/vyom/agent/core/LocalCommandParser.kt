@@ -183,7 +183,10 @@ object LocalCommandParser {
         val hasWeatherCue = lower.contains("weather") || lower.contains("mausam") || lower.contains("mosam") ||
             lower.contains("temperature") || lower.contains("temp ") || lower.contains("forecast") ||
             lower.contains("barish") || lower.contains("baarish") || lower.contains("rain") ||
-            original.contains("मौसम") || original.contains("तापमान") || original.contains("बारिश")
+            lower.contains("humidity") || lower.contains("garmi") || lower.contains("thandi") ||
+            lower.contains("thand ") || lower.contains("dhoop") ||
+            original.contains("मौसम") || original.contains("तापमान") || original.contains("बारिश") ||
+            original.contains("गर्मी") || original.contains("ठंड")
 
         if (!hasWeatherCue) return null
 
@@ -197,19 +200,23 @@ object LocalCommandParser {
         if (city == null) {
             Regex("^([a-zA-Z ]+?)\\s+(?:ka|ki|ke)\\s+(?:mausam|mosam|weather|temperature)").find(lower)?.let {
                 val c = it.groupValues[1]
-                    .replace(Regex("\\b(aaj|kal|today|tomorrow|mujhe|batao|abhi|tell|me)\\b"), "")
+                    .replace(Regex("\\b(aaj|kal|today|tomorrow|mujhe|batao|abhi|tell|me|yahan|mere|apna)\\b"), "")
                     .trim()
                 if (c.isNotBlank()) city = c
             }
         }
         if (city == null) {
             Regex("^(.+?)\\s+का\\s+(?:मौसम|तापमान)").find(original)?.let {
-                val c = it.groupValues[1].replace(Regex("(आज|कल|मुझे|अभी)"), "").trim()
+                val c = it.groupValues[1].replace(Regex("(आज|कल|मुझे|अभी|यहाँ|यहा|मेरे)"), "").trim()
                 if (c.isNotBlank()) city = c
             }
         }
         // Reject filler words that aren't city names
-        if (city?.lowercase() in setOf("aaj", "kal", "today", "tomorrow", "abhi", "bahar", "outside", "here", "yahan", "आज", "कल")) {
+        val nonCities = setOf(
+            "aaj", "kal", "today", "tomorrow", "abhi", "bahar", "outside", "here", "yahan",
+            "aas paas", "aaspass", "near me", "mere", "आज", "कल", "यहाँ", "बाहर", "आस पास"
+        )
+        if (city?.lowercase() in nonCities) {
             city = null
         }
 
@@ -711,23 +718,33 @@ object LocalCommandParser {
     private fun parseMap(original: String, lower: String): AgentAction? {
         // Navigation
         Regex("^(?:navigate|directions|route|take me)\\s+(?:to\\s+)?(.+)$").find(lower)?.let {
-            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = true)
+            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = true, nearby = false)
         }
         Regex("^(.+?)\\s+(?:ka\\s+rasta|ka\\s+raasta|tak\\s+jao|directions)\\s*(?:dikhao|batao)?$").find(lower)?.let {
-            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = true)
+            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = true, nearby = false)
         }
         Regex("^(.+?)\\s+का\\s+रास्ता\\s*(?:दिखाओ|बताओ)?$").find(original)?.let {
-            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = true)
+            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = true, nearby = false)
         }
-        // Nearby / map lookup
-        Regex("^(?:find|show|search)\\s+(?:on\\s+map\\s+|map\\s+(?:of|for)\\s+)?(nearby\\s+.+|.+\\s+near\\s+me)$").find(lower)?.let {
-            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = false)
+
+        // Nearby / "aas paas" / "near me" / "पाास में"
+        val isNearby = lower.contains("nearby") || lower.contains("near me") || lower.contains("nearest") ||
+            lower.contains("aas paas") || lower.contains("aaspass") || lower.contains("aaspas") ||
+            lower.contains("paas mein") || lower.contains("paas me") || lower.contains("as pas") ||
+            original.contains("आस पास") || original.contains("आसपास") || original.contains("पास में") || original.contains("नजदीक")
+
+        if (isNearby) {
+            val cleanedQuery = original
+                .replace(Regex("\\b(find|show|search|locate|mere|meray|mera|meri|aas\\s*paas|aaspass|aaspas|as\\s*pas|paas\\s+mein|paas\\s+me|near\\s+me|nearby|nearest|on\\s+map|dikhao|batao|dhundo|kahan|hai|ka|ki|ke|kuch|kuchh|kya|places?)\\b", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("(मेरे|आस\\s*पास|आसपास|पास\\s*में|नजदीक|दिखाओ|बताओ|ढूंढो|कहाँ|कहा|है|क्या)"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifBlank { "places" }
+            return AgentAction.OpenMap(cleanedQuery, navigate = false, nearby = true)
         }
-        if (lower.startsWith("nearby ") || lower.contains(" near me") || lower.contains("paas mein") || original.contains("पास में")) {
-            return AgentAction.OpenMap(original.trim(), navigate = false)
-        }
+
         Regex("^(?:show\\s+map\\s+(?:of|for)|map\\s+(?:of|for))\\s+(.+)$").find(lower)?.let {
-            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = false)
+            return AgentAction.OpenMap(it.groupValues[1].trim(), navigate = false, nearby = false)
         }
         return null
     }

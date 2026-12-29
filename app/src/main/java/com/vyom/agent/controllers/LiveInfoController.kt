@@ -27,20 +27,21 @@ class LiveInfoController {
         requestedCity: String?,
         defaultCity: String,
         tomorrow: Boolean,
-        lang: DetectedLanguage
+        lang: DetectedLanguage,
+        deviceLocation: ResolvedLocation? = null
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cityHint = requestedCity?.trim()?.takeIf { it.isNotBlank() }
-            ?: defaultCity.trim().takeIf { it.isNotBlank() }
 
-        val geo = if (cityHint != null) {
-            geocodeCity(cityHint)
-        } else {
-            detectLocationByIp()
+        val geo = when {
+            cityHint != null -> geocodeCity(cityHint)
+            deviceLocation != null -> Triple(deviceLocation.placeName, deviceLocation.lat, deviceLocation.lon)
+            defaultCity.isNotBlank() -> geocodeCity(defaultCity.trim())
+            else -> detectLocationByIp()
         } ?: return@withContext false to LanguageDetector.pick(
             lang,
-            en = "Couldn't detect your city for weather. Try saying \"weather in Delhi\" or set a Default City in Settings.",
-            hi = "मौसम के लिए शहर नहीं मिल सका। कृपया कहें \"दिल्ली का मौसम\" या सेटिंग्स में Default City सेट करें।",
-            hinglish = "Weather ke liye city nahi mil paayi. Bolo \"Delhi ka mausam\" ya Settings mein Default City daal do."
+            en = "Couldn't detect your location for weather. Grant Location permission in Settings or say \"weather in Delhi\".",
+            hi = "मौसम के लिए लोकेशन नहीं मिल सकी। सेटिंग्स में Location अनुमति दें या कहें \"दिल्ली का मौसम\"।",
+            hinglish = "Weather ke liye location nahi mil paayi. Settings mein Location ON karo ya bolo \"Delhi ka mausam\"."
         )
 
         val (place, lat, lon) = geo

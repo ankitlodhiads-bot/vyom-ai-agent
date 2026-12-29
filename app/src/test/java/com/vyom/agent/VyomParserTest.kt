@@ -222,5 +222,23 @@ class VyomParserTest {
 
         val gs2 = LocalCommandParser.parseMulti("open google and search IPL score")[0].action as AgentAction.Research
         assertEquals("ipl score", gs2.query)
+
+        val mh = LocalCommandParser.parse("mausam ka haal batao").action as AgentAction.GetWeather
+        assertEquals(null, mh.city)
+
+        val mb = LocalCommandParser.parse("mausam ke bare me batao").action as AgentAction.GetWeather
+        assertEquals(null, mb.city)
+
+        val ap = LocalCommandParser.parse("mere aas paas petrol pump").action as AgentAction.OpenMap
+        assertTrue(ap.nearby)
+        assertEquals("petrol pump", ap.query.lowercase())
+
+        val nm = LocalCommandParser.parse("hospital near me").action as AgentAction.OpenMap
+        assertTrue(nm.nearby)
+        assertEquals("hospital", nm.query.lowercase())
+
+        val hiNear = LocalCommandParser.parse("पास में मेडिकल").action as AgentAction.OpenMap
+        assertTrue(hiNear.nearby)
+        assertEquals("मेडिकल", hiNear.query)
     }
 }

@@ -355,7 +355,7 @@
                             android:layout_height="42dp"
                             android:layout_weight="1"
                             android:background="@color/vyom_bg"
-                            android:hint="gemini-2.5-flash"
+                            android:hint="gemini-3.5-flash-lite (auto-detected)"
                             android:inputType="text"
                             android:paddingHorizontal="12dp"
                             android:textColor="@color/vyom_text"
@@ -465,7 +465,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="42dp"
                         android:layout_marginTop="10dp"
-                        android:text="Grant Mic, Contacts &amp; Call Permissions"
+                        android:text="Grant Mic, Contacts, Call &amp; Location"
                         android:textAllCaps="false" />
 
                     <com.google.android.material.button.MaterialButton

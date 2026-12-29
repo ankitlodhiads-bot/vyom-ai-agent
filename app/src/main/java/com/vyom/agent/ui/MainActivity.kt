@@ -566,10 +566,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             saveAllSettings()
             val key = prefs.geminiApiKey
             val model = prefs.geminiModel
-            binding.tvGeminiStatus.text = "Testing Gemini API…"
+            binding.tvGeminiStatus.text = "Finding working Flash model & testing key…"
             binding.tvGeminiStatus.setTextColor(ContextCompat.getColor(this, R.color.vyom_accent))
             lifecycleScope.launch {
-                val (ok, msg) = orchestrator.testGeminiKey(key, model)
+                val (ok, msg, workingModel) = orchestrator.testGeminiKey(key, model)
+                if (ok && !workingModel.isNullOrBlank()) {
+                    prefs.geminiModel = workingModel
+                    binding.etGeminiModel.setText(workingModel)
+                }
                 binding.tvGeminiStatus.text = if (ok) "✓ $msg" else "✗ $msg"
                 binding.tvGeminiStatus.setTextColor(
                     ContextCompat.getColor(this@MainActivity, if (ok) R.color.vyom_success else R.color.vyom_error)
@@ -744,7 +748,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val perms = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.READ_CONTACTS,
-            Manifest.permission.CALL_PHONE
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             perms.add(Manifest.permission.BLUETOOTH_CONNECT)
@@ -760,6 +766,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val mic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val contacts = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
         val call = ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        val loc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val acc = VyomAccessibilityService.isEnabled
         val writeSys = Settings.System.canWrite(this)
         val dnd = (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).isNotificationPolicyAccessGranted
@@ -767,8 +775,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         binding.tvPermStatus.text = buildString {
             appendLine("Microphone: ${mark(mic)}   Contacts: ${mark(contacts)}   Call: ${mark(call)}")
+            appendLine("Location: ${mark(loc)}   Overlay Bubble: ${mark(overlay)}")
             appendLine("Accessibility: ${mark(acc)}   Write Settings: ${mark(writeSys)}   DND: ${mark(dnd)}")
-            appendLine("Overlay Bubble: ${mark(overlay)}")
         }.trim()
     }
 

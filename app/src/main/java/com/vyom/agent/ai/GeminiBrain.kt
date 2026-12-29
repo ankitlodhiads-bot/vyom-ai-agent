@@ -26,6 +26,17 @@ class GeminiBrain {
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
+    companion object {
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        private val FALLBACK_MODELS = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash"
+        )
+    }
+
     @Volatile
     var lastError: String? = null
         private set
@@ -34,12 +45,111 @@ class GeminiBrain {
     var lastUsedModel: String? = null
         private set
 
+    @Volatile
+    private var cachedDiscoveredModels: List<String> = emptyList()
+
+    private fun sanitizeKey(raw: String): String {
+        return raw.trim()
+            .removePrefix("key=")
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+            .replace(Regex("\\s+"), "")
+    }
+
+    private fun normalizeModelName(raw: String): String {
+        val cleaned = raw.trim()
+            .removePrefix("models/")
+            .lowercase()
+            .replace(Regex("\\s+"), "-")
+        return when {
+            cleaned.isBlank() -> DEFAULT_MODEL
+            cleaned == "gemini-flash" || cleaned == "flash" -> DEFAULT_MODEL
+            cleaned == "gemini-2.0-flash" || cleaned == "gemini-1.5-flash" -> DEFAULT_MODEL
+            else -> cleaned
+        }
+    }
+
+    /**
+     * Queries Google's live ListModels endpoint so Vyom automatically picks a real,
+     * non-deprecated Flash model that works for the user's specific API key.
+     */
+    private fun discoverFlashModels(apiKey: String): List<String> {
+        val req = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
+            .header("x-goog-api-key", apiKey)
+            .get()
+            .build()
+
+        return runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                val root = JSONObject(resp.body?.string() ?: return@runCatching emptyList())
+                val arr = root.optJSONArray("models") ?: return@runCatching emptyList()
+                val found = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val methods = m.optJSONArray("supportedGenerationMethods") ?: continue
+                    var supportsGen = false
+                    for (j in 0 until methods.length()) {
+                        if (methods.optString(j) == "generateContent") {
+                            supportsGen = true
+                            break
+                        }
+                    }
+                    if (!supportsGen) continue
+                    val id = m.optString("name").removePrefix("models/").trim()
+                    if (id.isBlank()) continue
+                    val low = id.lowercase()
+                    if (low.contains("image") || low.contains("tts") || low.contains("audio") ||
+                        low.contains("live") || low.contains("embed") || low.contains("imagen") ||
+                        low.contains("veo") || low.contains("computer-use") || low.contains("robotics")
+                    ) continue
+                    if (low.startsWith("gemini-") && (low.contains("flash") || low.contains("lite") || low.contains("hydrogen") || low.contains("neon"))) {
+                        found.add(id)
+                    }
+                }
+                // Rank newest/fastest general flash-lite & flash models first
+                val scored = found.distinct().sortedWith(
+                    compareBy<String>(
+                        { name ->
+                            when {
+                                name == "gemini-3.5-flash-lite" -> 0
+                                name == "gemini-3.8-flash" -> 1
+                                name == "gemini-3.6-flash" -> 2
+                                name == "gemini-2.5-flash-lite" -> 3
+                                name.contains("flash-lite") && !name.contains("preview") -> 4
+                                name.contains("flash") && !name.contains("preview") -> 5
+                                name.contains("flash") -> 6
+                                else -> 7
+                            }
+                        },
+                        { it.length }
+                    )
+                )
+                if (scored.isNotEmpty()) cachedDiscoveredModels = scored
+                scored
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun candidateModels(apiKey: String, preferred: String, forceDiscover: Boolean = false): List<String> {
+        val norm = normalizeModelName(preferred)
+        val discovered = if (forceDiscover || cachedDiscoveredModels.isEmpty()) {
+            discoverFlashModels(apiKey)
+        } else {
+            cachedDiscoveredModels
+        }
+        return (listOf(norm) + discovered + FALLBACK_MODELS).distinct().take(8)
+    }
+
     suspend fun testApiKey(
-        apiKey: String,
-        preferredModel: String = "gemini-2.5-flash"
-    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) return@withContext false to "API key is empty."
-        val modelsToTry = candidateModels(preferredModel)
+        rawApiKey: String,
+        preferredModel: String = DEFAULT_MODEL
+    ): Triple<Boolean, String, String?> = withContext(Dispatchers.IO) {
+        val apiKey = sanitizeKey(rawApiKey)
+        if (apiKey.isBlank()) return@withContext Triple(false, "API key is empty.", null)
+
+        val modelsToTry = candidateModels(apiKey, preferredModel, forceDiscover = true)
         var lastErr = "Unknown error"
         for (model in modelsToTry) {
             val payload = JSONObject().apply {
@@ -51,30 +161,30 @@ class GeminiBrain {
             if (code in 200..299 && body != null) {
                 lastError = null
                 lastUsedModel = model
-                return@withContext true to "Connected! Model: $model"
+                return@withContext Triple(true, "Connected! Auto-selected model: $model", model)
             }
-            lastErr = extractErrorMessage(code, body)
-            if (code != 404 && !lastErr.contains("not found", ignoreCase = true)) {
-                break
-            }
+            lastErr = friendlyError(code, body)
+            // Stop immediately only on invalid/blocked key errors (401/403 or invalid key message)
+            if (isFatalKeyError(code, lastErr)) break
         }
         lastError = lastErr
-        false to "Gemini error: $lastErr"
+        Triple(false, lastErr, null)
     }
 
     suspend fun interpret(
         userText: String,
         apiKey: String,
-        model: String = "gemini-2.5-flash",
+        model: String = DEFAULT_MODEL,
         preferredMode: LanguageMode = LanguageMode.AUTO
     ): ParsedCommand? = interpretMulti(userText, apiKey, model, preferredMode)?.firstOrNull()
 
     suspend fun interpretMulti(
         userText: String,
-        apiKey: String,
-        model: String = "gemini-2.5-flash",
+        rawApiKey: String,
+        model: String = DEFAULT_MODEL,
         preferredMode: LanguageMode = LanguageMode.AUTO
     ): List<ParsedCommand>? = withContext(Dispatchers.IO) {
+        val apiKey = sanitizeKey(rawApiKey)
         if (apiKey.isBlank()) return@withContext null
         lastError = null
         val lang = LanguageDetector.detect(userText, preferredMode)
@@ -86,7 +196,8 @@ class GeminiBrain {
             When the user asks for MULTIPLE tasks in one sentence (e.g. "open youtube and search best camera",
             "light on and volume 70%", "torch jalao aur wifi band karo"), emit MULTIPLE function calls in exact order!
             Important routing rules:
-            - Weather ("aaj ka mausam", "today's weather", "Delhi ka weather", "kal barish hogi kya") -> call get_weather(city, tomorrow).
+            - Weather ("aaj ka mausam", "mausam ka haal", "today's weather", "Delhi ka weather", "kal barish hogi kya") -> call get_weather(city, tomorrow). Leave city empty for current auto-detected location!
+            - Nearby / aas paas ("mere aas paas petrol pump", "near me hospital", "nearby restaurants") -> call open_map(query=..., navigate=false, nearby=true).
             - News / Headlines ("aaj ki news", "today's headlines", "cricket news") -> call get_news(topic).
             - Current time / date / day ("kitne baje hain", "aaj kya tarikh hai") -> call get_date_time().
             - Math / Percentage ("15% of 2000", "25 plus 75") -> call calculate(expression).
@@ -111,28 +222,27 @@ class GeminiBrain {
             put("generationConfig", JSONObject().put("temperature", 0.2))
         }
 
-        for (candidate in candidateModels(model)) {
+        for (candidate in candidateModels(apiKey, model)) {
             val (code, body) = postGenerate(apiKey, candidate, payload)
             if (code in 200..299 && body != null) {
                 lastUsedModel = candidate
                 lastError = null
                 return@withContext parseGeminiResponseMulti(body, lang)
             }
-            val err = extractErrorMessage(code, body)
+            val err = friendlyError(code, body)
             lastError = err
-            if (code != 404 && !err.contains("not found", ignoreCase = true)) {
-                return@withContext null
-            }
+            if (isFatalKeyError(code, err)) return@withContext null
         }
         null
     }
 
     suspend fun research(
         query: String,
-        apiKey: String,
+        rawApiKey: String,
         lang: DetectedLanguage,
-        model: String = "gemini-2.5-flash"
+        model: String = DEFAULT_MODEL
     ): String? = withContext(Dispatchers.IO) {
+        val apiKey = sanitizeKey(rawApiKey)
         if (apiKey.isBlank()) return@withContext null
         val langLabel = when (lang) {
             DetectedLanguage.HINDI -> "simple, natural Hindi (Devanagari script)"
@@ -142,8 +252,10 @@ class GeminiBrain {
         val prompt = "Answer this query accurately in $langLabel as a spoken voice assistant. " +
             "Keep it to 2-4 concise plain sentences with NO markdown stars or hashtags:\n\n$query"
 
+        val candidates = candidateModels(apiKey, model)
+
         // 1. First try Gemini WITH live Google Search grounding
-        for (candidate in candidateModels(model)) {
+        for (candidate in candidates) {
             val groundedPayload = JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("parts", JSONArray().put(JSONObject().put("text", prompt)))
@@ -159,16 +271,13 @@ class GeminiBrain {
                     return@withContext cleanForDisplay(it)
                 }
             }
-            // If grounding tool isn't supported on this model/tier, fall through to plain Gemini
-            if (code == 400 || code == 403 || code == 404) {
-                lastError = extractErrorMessage(code, body)
-                continue
-            }
-            lastError = extractErrorMessage(code, body)
+            val err = friendlyError(code, body)
+            lastError = err
+            if (isFatalKeyError(code, err)) return@withContext null
         }
 
         // 2. Fallback: plain Gemini without search grounding tool
-        for (candidate in candidateModels(model)) {
+        for (candidate in candidates) {
             val plainPayload = JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("parts", JSONArray().put(JSONObject().put("text", prompt)))
@@ -183,21 +292,18 @@ class GeminiBrain {
                     return@withContext cleanForDisplay(it)
                 }
             }
-            lastError = extractErrorMessage(code, body)
-            if (code != 404) break
+            val err = friendlyError(code, body)
+            lastError = err
+            if (isFatalKeyError(code, err)) break
         }
         null
     }
 
-    private fun candidateModels(preferred: String): List<String> {
-        val clean = preferred.trim().ifEmpty { "gemini-2.5-flash" }
-        return listOf(clean, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash").distinct()
-    }
-
     private fun postGenerate(apiKey: String, model: String, payload: JSONObject): Pair<Int, String?> {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
         val request = Request.Builder()
             .url(url)
+            .header("x-goog-api-key", apiKey)
             .post(payload.toString().toRequestBody(jsonMedia))
             .build()
         return runCatching {
@@ -206,6 +312,30 @@ class GeminiBrain {
             }
         }.getOrElse { ex ->
             -1 to (ex.message ?: "Network error")
+        }
+    }
+
+    private fun isFatalKeyError(code: Int, message: String): Boolean {
+        return code == 401 || code == 403 ||
+            message.contains("API key not valid", ignoreCase = true) ||
+            message.contains("API_KEY_INVALID", ignoreCase = true)
+    }
+
+    private fun friendlyError(code: Int, body: String?): String {
+        if (code == -1) return "Network error: ${body ?: "check internet"}"
+        val rawMsg = runCatching {
+            val errObj = JSONObject(body ?: "").optJSONObject("error")
+            errObj?.optString("message").orEmpty()
+        }.getOrDefault("")
+        return when {
+            rawMsg.contains("API key not valid", ignoreCase = true) || code == 401 ->
+                "Invalid API key — copy it fresh from Google AI Studio (aistudio.google.com/apikey) without spaces."
+            code == 403 ->
+                "Key blocked (HTTP 403): ${rawMsg.ifBlank { "check API restrictions in Google AI Studio." }}"
+            code == 429 ->
+                "Rate limit / quota reached (HTTP 429): ${rawMsg.ifBlank { "wait a moment or try Flash-Lite." }}"
+            rawMsg.isNotBlank() -> "HTTP $code: $rawMsg"
+            else -> "HTTP $code"
         }
     }
 
@@ -222,16 +352,6 @@ class GeminiBrain {
             }
         }.trim().takeIf { it.isNotBlank() }
     }.getOrNull()
-
-    private fun extractErrorMessage(code: Int, body: String?): String {
-        if (code == -1) return body ?: "Network error"
-        if (body.isNullOrBlank()) return "HTTP $code"
-        return runCatching {
-            val errObj = JSONObject(body).optJSONObject("error")
-            val msg = errObj?.optString("message").orEmpty()
-            if (msg.isNotBlank()) "HTTP $code: $msg" else "HTTP $code"
-        }.getOrDefault("HTTP $code")
-    }
 
     private fun cleanForDisplay(text: String): String {
         return text
@@ -320,7 +440,11 @@ class GeminiBrain {
             "list_calendar_events" -> AgentAction.ListCalendarEvents
             "set_alarm" -> AgentAction.SetAlarm(args.optInt("hour", 7), args.optInt("minute", 0), args.optString("label").ifBlank { null })
             "set_timer" -> AgentAction.SetTimer(args.optInt("seconds", 60), args.optString("label").ifBlank { null })
-            "open_map" -> AgentAction.OpenMap(args.optString("query"), args.optBoolean("navigate", false))
+            "open_map" -> AgentAction.OpenMap(
+                query = args.optString("query"),
+                navigate = args.optBoolean("navigate", false),
+                nearby = args.optBoolean("nearby", false)
+            )
             "browse_url" -> AgentAction.BrowseUrl(args.optString("url_or_query"), args.optBoolean("youtube", false))
             "research" -> AgentAction.Research(args.optString("query"), args.optBoolean("open_browser", false))
             "get_weather" -> AgentAction.GetWeather(
@@ -380,10 +504,10 @@ class GeminiBrain {
         put(fn("list_calendar_events", "Show upcoming calendar events"))
         put(fn("set_alarm", "Set an alarm", JSONObject().put("hour", intProp("0-23")).put("minute", intProp("0-59")).put("label", strProp("Alarm label")), listOf("hour")))
         put(fn("set_timer", "Start a countdown timer", JSONObject().put("seconds", intProp("Duration in seconds")).put("label", strProp("Timer label")), listOf("seconds")))
-        put(fn("open_map", "Open Google Maps to search or navigate", JSONObject().put("query", strProp("Place or address")).put("navigate", boolProp("Start turn-by-turn navigation")), listOf("query")))
+        put(fn("open_map", "Open Google Maps to search, navigate, or find nearby ('aas paas' / 'near me') places using auto-detected GPS location", JSONObject().put("query", strProp("Place or category e.g. petrol pump, hospital, India Gate")).put("navigate", boolProp("Start turn-by-turn navigation")).put("nearby", boolProp("True for aas paas / near me searches")), listOf("query")))
         put(fn("browse_url", "Open a website URL or YouTube search", JSONObject().put("url_or_query", strProp("URL or YouTube search query")).put("youtube", boolProp("True for YouTube search")), listOf("url_or_query")))
         put(fn("research", "Search the live web (Google Search) and read back a concise spoken answer", JSONObject().put("query", strProp("Search query or question")).put("open_browser", boolProp("True only if user asked to open browser too")), listOf("query")))
-        put(fn("get_weather", "Get live current or tomorrow weather forecast", JSONObject().put("city", strProp("City name if specified, else empty for current location")).put("tomorrow", boolProp("True for tomorrow's forecast"))))
+        put(fn("get_weather", "Get live current or tomorrow weather forecast", JSONObject().put("city", strProp("City name if specified, else empty for current auto-detected location")).put("tomorrow", boolProp("True for tomorrow's forecast"))))
         put(fn("get_news", "Fetch latest India news headlines", JSONObject().put("topic", strProp("Optional topic e.g. cricket, tech, business"))))
         put(fn("get_date_time", "Get current time, day of week, and date"))
         put(fn("calculate", "Evaluate math or percentage expressions", JSONObject().put("expression", strProp("e.g. 25 + 75 or 15% of 2000")), listOf("expression")))

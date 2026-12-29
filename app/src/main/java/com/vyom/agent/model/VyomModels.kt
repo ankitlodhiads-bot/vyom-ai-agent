@@ -96,7 +96,7 @@ sealed class AgentAction {
     data class SetAlarm(val hour: Int, val minute: Int, val label: String? = null) : AgentAction()
     data class SetTimer(val seconds: Int, val label: String? = null) : AgentAction()
 
-    data class OpenMap(val query: String, val navigate: Boolean = false) : AgentAction()
+    data class OpenMap(val query: String, val navigate: Boolean = false, val nearby: Boolean = false) : AgentAction()
     data class BrowseUrl(val urlOrQuery: String, val youtube: Boolean = false) : AgentAction()
     data class Research(val query: String, val openBrowserToo: Boolean = false) : AgentAction()
 

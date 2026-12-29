@@ -78,12 +78,17 @@ class ProductivityController(private val context: Context) {
         return runCatching { context.startActivity(intent); true }.getOrDefault(false)
     }
 
-    fun openMap(query: String, navigate: Boolean): Boolean {
+    fun openMap(
+        query: String,
+        navigate: Boolean,
+        lat: Double? = null,
+        lon: Double? = null
+    ): Boolean {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val uri = if (navigate) {
-            Uri.parse("google.navigation:q=$encoded")
-        } else {
-            Uri.parse("geo:0,0?q=$encoded")
+        val uri = when {
+            navigate -> Uri.parse("google.navigation:q=$encoded")
+            lat != null && lon != null -> Uri.parse("geo:$lat,$lon?q=$encoded")
+            else -> Uri.parse("geo:0,0?q=$encoded")
         }
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             setPackage("com.google.android.apps.maps")
@@ -93,10 +98,14 @@ class ProductivityController(private val context: Context) {
         if (launched) return true
 
         // Fallback to any map / browser app
-        val fallback = Intent(
-            Intent.ACTION_VIEW,
-            Uri.parse("https://www.google.com/maps/search/?api=1&query=$encoded")
-        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        val webUrl = if (lat != null && lon != null && !navigate) {
+            "https://www.google.com/maps/search/$encoded/@$lat,$lon,14z"
+        } else {
+            "https://www.google.com/maps/search/?api=1&query=$encoded"
+        }
+        val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         return runCatching { context.startActivity(fallback); true }.getOrDefault(false)
     }
 

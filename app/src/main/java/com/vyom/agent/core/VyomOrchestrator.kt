@@ -25,8 +25,9 @@ class VyomOrchestrator(
     private val contactController = ContactCallController(context)
     private val productivity = ProductivityController(context)
     private val liveInfo = com.vyom.agent.controllers.LiveInfoController()
+    private val locationHelper = com.vyom.agent.controllers.LocationHelper(context)
 
-    suspend fun testGeminiKey(apiKey: String, model: String): Pair<Boolean, String> {
+    suspend fun testGeminiKey(apiKey: String, model: String): Triple<Boolean, String, String?> {
         return gemini.testApiKey(apiKey, model)
     }
 
@@ -354,9 +355,19 @@ class VyomOrchestrator(
             }
 
             is AgentAction.OpenMap -> {
-                val ok = productivity.openMap(a.query, a.navigate)
-                val verb = if (a.navigate) "Navigating to" else "Showing map for"
-                ExecutionResult(ok, "$verb ${a.query}", "MAPS", l, eng)
+                val loc = if (a.nearby) locationHelper.getCurrentLocation() else null
+                val ok = productivity.openMap(a.query, a.navigate, loc?.lat, loc?.lon)
+                val reply = when {
+                    a.nearby && loc != null -> LanguageDetector.pick(
+                        l,
+                        "Showing ${a.query} near ${loc.placeName}",
+                        "${loc.placeName} के पास ${a.query} दिखा रहा हूँ",
+                        "${loc.placeName} ke aas paas ${a.query} dikha raha hoon"
+                    )
+                    a.navigate -> LanguageDetector.pick(l, "Navigating to ${a.query}", "${a.query} का रास्ता दिखा रहा हूँ", "${a.query} ka rasta dikha raha hoon")
+                    else -> LanguageDetector.pick(l, "Showing map for ${a.query}", "${a.query} मैप पर दिखा रहा हूँ", "${a.query} map par dikha raha hoon")
+                }
+                ExecutionResult(ok, reply, if (a.nearby) "NEAR ME" else "MAPS", l, eng)
             }
 
             is AgentAction.BrowseUrl -> {
@@ -366,8 +377,14 @@ class VyomOrchestrator(
             }
 
             is AgentAction.GetWeather -> {
-                val (ok, msg) = liveInfo.getWeather(a.city, prefs.defaultCity, a.tomorrow, l)
-                ExecutionResult(ok, msg, "WEATHER", l, if (ok) "Open-Meteo" else eng)
+                val devLoc = if (a.city.isNullOrBlank()) locationHelper.getCurrentLocation() else null
+                val (ok, msg) = liveInfo.getWeather(a.city, prefs.defaultCity, a.tomorrow, l, devLoc)
+                val src = when {
+                    !ok -> eng
+                    devLoc?.fromGps == true -> "GPS + Open-Meteo"
+                    else -> "Open-Meteo"
+                }
+                ExecutionResult(ok, msg, "WEATHER", l, src)
             }
 
             is AgentAction.GetNews -> {

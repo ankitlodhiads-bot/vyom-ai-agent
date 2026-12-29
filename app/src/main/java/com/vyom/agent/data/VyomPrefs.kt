@@ -11,8 +11,12 @@ class VyomPrefs(context: Context) {
         set(value) = prefs.edit().putString("gemini_api_key", value.trim()).apply()
 
     var geminiModel: String
-        get() = prefs.getString("gemini_model", "gemini-2.5-flash") ?: "gemini-2.5-flash"
-        set(value) = prefs.edit().putString("gemini_model", value.trim().ifEmpty { "gemini-2.5-flash" }).apply()
+        get() = prefs.getString("gemini_model", com.vyom.agent.ai.GeminiBrain.DEFAULT_MODEL)
+            ?: com.vyom.agent.ai.GeminiBrain.DEFAULT_MODEL
+        set(value) = prefs.edit().putString(
+            "gemini_model",
+            value.trim().ifEmpty { com.vyom.agent.ai.GeminiBrain.DEFAULT_MODEL }
+        ).apply()
 
     var languageMode: LanguageMode
         get() {

@@ -2,9 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Voice & Network -->
+    <!-- Voice, Network & Auto Location (for weather & 'aas paas' / near me) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
     <!-- Calls & Contacts (SMS uses ACTION_SENDTO intent, no SEND_SMS needed) -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
