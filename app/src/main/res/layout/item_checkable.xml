@@ -38,6 +38,20 @@
     </LinearLayout>
 
     <TextView
+        android:id="@+id/btnReminderTime"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_widget_chip"
+        android:clickable="true"
+        android:focusable="true"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="4dp"
+        android:text="⏰ Set"
+        android:textColor="@color/vyom_accent"
+        android:textSize="11sp" />
+
+    <TextView
         android:id="@+id/btnDelete"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"

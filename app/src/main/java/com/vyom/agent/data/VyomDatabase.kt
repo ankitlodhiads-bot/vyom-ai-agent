@@ -12,7 +12,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-class VyomDatabase(context: Context) : SQLiteOpenHelper(context, "vyom.db", null, 2) {
+class VyomDatabase(context: Context) : SQLiteOpenHelper(context, "vyom.db", null, 3) {
 
     private val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
@@ -39,6 +39,7 @@ class VyomDatabase(context: Context) : SQLiteOpenHelper(context, "vyom.db", null
                 sync_key TEXT NOT NULL UNIQUE,
                 title TEXT NOT NULL,
                 due_label TEXT,
+                reminder_time TEXT,
                 is_done INTEGER DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
@@ -71,7 +72,6 @@ class VyomDatabase(context: Context) : SQLiteOpenHelper(context, "vyom.db", null
             runCatching { db.execSQL("ALTER TABLE tasks ADD COLUMN updated_at INTEGER DEFAULT $now") }
             runCatching { db.execSQL("ALTER TABLE tasks ADD COLUMN deleted INTEGER DEFAULT 0") }
 
-            // Backfill unique sync keys for any pre-v2 rows
             db.rawQuery("SELECT id FROM habits WHERE sync_key IS NULL OR sync_key = ''", null).use { c ->
                 while (c.moveToNext()) {
                     db.update(
@@ -93,13 +93,30 @@ class VyomDatabase(context: Context) : SQLiteOpenHelper(context, "vyom.db", null
                 }
             }
         }
+        if (oldVersion < 3) {
+            runCatching { db.execSQL("ALTER TABLE tasks ADD COLUMN reminder_time TEXT") }
+        }
     }
 
     private fun today(): String = dayFmt.format(Date())
 
     // --- Habits ---
 
+    fun findHabitByTitle(title: String): HabitItem? {
+        val norm = title.lowercase().trim()
+        return getHabits().firstOrNull { it.title.lowercase().trim() == norm }
+    }
+
+    fun getHabitById(id: Long): HabitItem? = getHabits().firstOrNull { it.id == id }
+
     fun addHabit(title: String, reminderTime: String? = null): Long {
+        val existing = findHabitByTitle(title)
+        if (existing != null) {
+            if (!reminderTime.isNullOrBlank() && existing.reminderTime != reminderTime) {
+                updateHabitReminder(existing.id, reminderTime)
+            }
+            return existing.id
+        }
         val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("sync_key", UUID.randomUUID().toString())
@@ -111,6 +128,14 @@ class VyomDatabase(context: Context) : SQLiteOpenHelper(context, "vyom.db", null
             put("deleted", 0)
         }
         return writableDatabase.insert("habits", null, values)
+    }
+
+    fun updateHabitReminder(id: Long, reminderTime: String?) {
+        val values = ContentValues().apply {
+            put("reminder_time", reminderTime)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("habits", values, "id = ?", arrayOf(id.toString()))
     }
 
     fun getHabits(): List<HabitItem> = queryHabits(includeDeleted = false)
@@ -176,18 +201,41 @@ class VyomDatabase(context: Context) : SQLiteOpenHelper(context, "vyom.db", null
 
     // --- Tasks ---
 
-    fun addTask(title: String, dueLabel: String? = null): Long {
+    fun findTaskByTitle(title: String): TaskItem? {
+        val norm = title.lowercase().trim()
+        return getTasks().firstOrNull { !it.isDone && it.title.lowercase().trim() == norm }
+    }
+
+    fun getTaskById(id: Long): TaskItem? = getTasks().firstOrNull { it.id == id }
+
+    fun addTask(title: String, dueLabel: String? = null, reminderTime: String? = null): Long {
+        val existing = findTaskByTitle(title)
+        if (existing != null) {
+            if (!reminderTime.isNullOrBlank() && existing.reminderTime != reminderTime) {
+                updateTaskReminder(existing.id, reminderTime)
+            }
+            return existing.id
+        }
         val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("sync_key", UUID.randomUUID().toString())
             put("title", title.trim())
             put("due_label", dueLabel)
+            put("reminder_time", reminderTime)
             put("is_done", 0)
             put("created_at", now)
             put("updated_at", now)
             put("deleted", 0)
         }
         return writableDatabase.insert("tasks", null, values)
+    }
+
+    fun updateTaskReminder(id: Long, reminderTime: String?) {
+        val values = ContentValues().apply {
+            put("reminder_time", reminderTime)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("tasks", values, "id = ?", arrayOf(id.toString()))
     }
 
     fun getTasks(): List<TaskItem> = queryTasks(includeDeleted = false)
@@ -198,7 +246,7 @@ class VyomDatabase(context: Context) : SQLiteOpenHelper(context, "vyom.db", null
         val where = if (includeDeleted) "" else "WHERE deleted = 0"
         val list = mutableListOf<TaskItem>()
         readableDatabase.rawQuery(
-            "SELECT id, sync_key, title, due_label, is_done, updated_at, deleted FROM tasks $where ORDER BY is_done ASC, id DESC",
+            "SELECT id, sync_key, title, due_label, is_done, updated_at, deleted, reminder_time FROM tasks $where ORDER BY is_done ASC, id DESC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -210,7 +258,8 @@ class VyomDatabase(context: Context) : SQLiteOpenHelper(context, "vyom.db", null
                         dueLabel = c.getString(3),
                         isDone = c.getInt(4) == 1,
                         updatedAt = c.getLong(5),
-                        deleted = c.getInt(6) == 1
+                        deleted = c.getInt(6) == 1,
+                        reminderTime = c.getString(7)
                     )
                 )
             }

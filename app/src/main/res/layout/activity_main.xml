@@ -79,7 +79,7 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <!-- TAB 1: VOICE AGENT HUB -->
+        <!-- TAB 1: VOICE AGENT HUB (AI Model Showcase + Ambient Glow + Faded Chat) -->
         <LinearLayout
             android:id="@+id/tabAgent"
             android:layout_width="match_parent"
@@ -87,13 +87,131 @@
             android:orientation="vertical"
             android:visibility="visible">
 
-            <!-- Quick Commands Strip -->
+            <!-- Selectable AI Models Row -->
             <HorizontalScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:scrollbars="none"
                 android:paddingHorizontal="14dp"
-                android:paddingBottom="6dp">
+                android:paddingTop="2dp"
+                android:paddingBottom="6dp"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/personaStrip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <!-- Upper Stage: Active AI Model with Ambient Light Glow (ALWAYS clearly visible!) -->
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1">
+
+                <!-- Ambient radial glow around active AI model (brightens & breathes while speaking/listening) -->
+                <View
+                    android:id="@+id/ambientGlowView"
+                    android:layout_width="250dp"
+                    android:layout_height="250dp"
+                    android:layout_gravity="top|center_horizontal"
+                    android:layout_marginTop="4dp"
+                    android:alpha="0.34"
+                    android:background="@drawable/bg_ambient_vyom" />
+
+                <!-- Subtle side ambient light strips that softly glow while Vyom talks -->
+                <View
+                    android:id="@+id/ambientSideLeft"
+                    android:layout_width="6dp"
+                    android:layout_height="150dp"
+                    android:layout_gravity="top|start"
+                    android:layout_marginTop="52dp"
+                    android:alpha="0.22"
+                    android:background="@drawable/bg_wave_bar" />
+
+                <View
+                    android:id="@+id/ambientSideRight"
+                    android:layout_width="6dp"
+                    android:layout_height="150dp"
+                    android:layout_gravity="top|end"
+                    android:layout_marginTop="52dp"
+                    android:alpha="0.22"
+                    android:background="@drawable/bg_wave_bar" />
+
+                <!-- Active AI Model Title Card (always sharp in upper half!) -->
+                <LinearLayout
+                    android:id="@+id/activePersonaStage"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|center_horizontal"
+                    android:layout_marginTop="62dp"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="20dp">
+
+                    <ImageView
+                        android:id="@+id/ivActiveCore"
+                        android:layout_width="62dp"
+                        android:layout_height="62dp"
+                        android:contentDescription="Active AI model"
+                        android:src="@drawable/ic_vyom_logo" />
+
+                    <TextView
+                        android:id="@+id/tvActiveModelName"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="Vyom"
+                        android:textColor="@color/vyom_text"
+                        android:textSize="22sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvActiveModelTagline"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Balanced daily AI assistant"
+                        android:textColor="@color/vyom_text_muted"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- Lower Half ONLY: Gently faded chat conversation so upper AI stage is ALWAYS clear -->
+                <FrameLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="220dp"
+                    android:layout_gravity="bottom">
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/rvChat"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:alpha="0.88"
+                        android:clipToPadding="false"
+                        android:fadingEdgeLength="72dp"
+                        android:paddingHorizontal="14dp"
+                        android:paddingTop="54dp"
+                        android:paddingBottom="6dp"
+                        android:requiresFadingEdge="vertical" />
+
+                    <!-- Smooth vertical fade mask erasing chat above half-screen -->
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="110dp"
+                        android:layout_gravity="top"
+                        android:background="@drawable/bg_chat_fade_top"
+                        android:clickable="false"
+                        android:focusable="false" />
+                </FrameLayout>
+            </FrameLayout>
+
+            <!-- Compact Quick Commands Strip -->
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="14dp"
+                android:paddingTop="2dp"
+                android:scrollbars="none">
 
                 <com.google.android.material.chip.ChipGroup
                     android:id="@+id/chipGroupQuick"
@@ -102,49 +220,39 @@
                     app:singleLine="true" />
             </HorizontalScrollView>
 
-            <!-- Conversation List -->
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rvChat"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1"
-                android:clipToPadding="false"
-                android:paddingHorizontal="14dp"
-                android:paddingVertical="8dp" />
-
             <!-- Voice Orb Status & Animated Speaking Waveform -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
                 android:orientation="vertical"
-                android:paddingTop="4dp"
+                android:paddingTop="2dp"
                 android:paddingBottom="6dp">
 
                 <!-- 7-bar animated equalizer shown while Vyom is speaking or listening -->
                 <LinearLayout
                     android:id="@+id/speakingWaveContainer"
                     android:layout_width="wrap_content"
-                    android:layout_height="28dp"
+                    android:layout_height="24dp"
                     android:layout_marginBottom="4dp"
                     android:gravity="center"
                     android:orientation="horizontal"
                     android:visibility="invisible">
 
-                    <View android:id="@+id/waveBar1" android:layout_width="4dp" android:layout_height="12dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
-                    <View android:id="@+id/waveBar2" android:layout_width="4dp" android:layout_height="18dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
-                    <View android:id="@+id/waveBar3" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
-                    <View android:id="@+id/waveBar4" android:layout_width="4dp" android:layout_height="28dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
-                    <View android:id="@+id/waveBar5" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
-                    <View android:id="@+id/waveBar6" android:layout_width="4dp" android:layout_height="18dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
-                    <View android:id="@+id/waveBar7" android:layout_width="4dp" android:layout_height="12dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
+                    <View android:id="@+id/waveBar1" android:layout_width="4dp" android:layout_height="10dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
+                    <View android:id="@+id/waveBar2" android:layout_width="4dp" android:layout_height="16dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
+                    <View android:id="@+id/waveBar3" android:layout_width="4dp" android:layout_height="20dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
+                    <View android:id="@+id/waveBar4" android:layout_width="4dp" android:layout_height="24dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
+                    <View android:id="@+id/waveBar5" android:layout_width="4dp" android:layout_height="20dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
+                    <View android:id="@+id/waveBar6" android:layout_width="4dp" android:layout_height="16dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
+                    <View android:id="@+id/waveBar7" android:layout_width="4dp" android:layout_height="10dp" android:layout_marginHorizontal="3dp" android:background="@drawable/bg_wave_bar" />
                 </LinearLayout>
 
                 <TextView
                     android:id="@+id/tvVoiceStatus"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="8dp"
+                    android:layout_marginBottom="6dp"
                     android:text="@string/tap_to_speak"
                     android:textColor="@color/vyom_text_muted"
                     android:textSize="12sp"
@@ -152,16 +260,16 @@
 
                 <FrameLayout
                     android:id="@+id/btnVoiceOrb"
-                    android:layout_width="68dp"
-                    android:layout_height="68dp"
+                    android:layout_width="64dp"
+                    android:layout_height="64dp"
                     android:background="@drawable/bg_voice_orb"
                     android:clickable="true"
                     android:contentDescription="Speak to Vyom"
                     android:focusable="true">
 
                     <ImageView
-                        android:layout_width="30dp"
-                        android:layout_height="30dp"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
                         android:layout_gravity="center"
                         android:contentDescription="Microphone"
                         android:src="@drawable/ic_mic" />
@@ -610,6 +718,15 @@
                         android:textColor="@color/vyom_text"
                         android:textColorHint="@color/vyom_text_muted"
                         android:textSize="13sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnBatteryUnrestricted"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:text="Allow Unrestricted Battery (Keeps Wake Word Alive)"
+                        android:textAllCaps="false" />
                 </LinearLayout>
 
                 <!-- Cloud Sync & Backup Card -->

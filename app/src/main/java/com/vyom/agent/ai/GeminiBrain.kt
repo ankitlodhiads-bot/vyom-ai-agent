@@ -176,15 +176,17 @@ class GeminiBrain {
         apiKey: String,
         model: String = DEFAULT_MODEL,
         preferredMode: LanguageMode = LanguageMode.AUTO,
-        history: List<com.vyom.agent.core.ConversationTurn> = emptyList()
-    ): ParsedCommand? = interpretMulti(userText, apiKey, model, preferredMode, history)?.firstOrNull()
+        history: List<com.vyom.agent.core.ConversationTurn> = emptyList(),
+        personaPrompt: String = ""
+    ): ParsedCommand? = interpretMulti(userText, apiKey, model, preferredMode, history, personaPrompt)?.firstOrNull()
 
     suspend fun interpretMulti(
         userText: String,
         rawApiKey: String,
         model: String = DEFAULT_MODEL,
         preferredMode: LanguageMode = LanguageMode.AUTO,
-        history: List<com.vyom.agent.core.ConversationTurn> = emptyList()
+        history: List<com.vyom.agent.core.ConversationTurn> = emptyList(),
+        personaPrompt: String = ""
     ): List<ParsedCommand>? = withContext(Dispatchers.IO) {
         val apiKey = sanitizeKey(rawApiKey)
         if (apiKey.isBlank()) return@withContext null
@@ -193,6 +195,7 @@ class GeminiBrain {
 
         val systemPrompt = """
             You are Vyom, a personal AI phone-control agent for an Android user in India.
+            ${if (personaPrompt.isNotBlank()) "Persona style: $personaPrompt" else ""}
             You fluently understand English, Hindi (Devanagari), and Hinglish (Romanized Hindi).
             Always mirror the user's language (English, Hindi, or Hinglish) in replies and concise confirmation messages.
             CRITICAL — MULTI-TURN CONTINUOUS CONVERSATION:
@@ -202,6 +205,7 @@ class GeminiBrain {
             "kardo", "set kar do", "हाँ", "जी", "sure", etc., IMMEDIATELY call the exact tool function for that action!
             If the user replies "nahi", "no", "cancel", "mat karo", acknowledge politely without calling the tool.
             If the user adjusts a detail (e.g. "9:30 kar do", "speaker par"), apply the update to the previous request!
+            Never repeat/duplicate an alarm or habit that the recent history shows was ALREADY created unless the user explicitly asks for another one.
             When the user asks for MULTIPLE tasks in one sentence (e.g. "open youtube and search best camera",
             "light on and volume 70%", "torch jalao aur wifi band karo"), emit MULTIPLE function calls in exact order!
             Important routing rules:

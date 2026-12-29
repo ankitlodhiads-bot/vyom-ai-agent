@@ -125,6 +125,48 @@ data class ExecutionResult(
     val needsPermissionHint: String? = null
 )
 
+enum class VyomPersona(
+    val displayName: String,
+    val shortName: String,
+    val tagline: String,
+    val ttsPitch: Float,
+    val ttsRate: Float,
+    val promptStyle: String
+) {
+    VYOM(
+        displayName = "Vyom",
+        shortName = "Vyom",
+        tagline = "Balanced daily AI assistant",
+        ttsPitch = 1.0f,
+        ttsRate = 1.0f,
+        promptStyle = "Be crisp, warm, balanced, and helpful."
+    ),
+    EXTRAORDINARY(
+        displayName = "Vyom Extraordinary",
+        shortName = "Extraordinary",
+        tagline = "Deep reasoning & rich answers",
+        ttsPitch = 0.94f,
+        ttsRate = 0.96f,
+        promptStyle = "Think deeply and give thorough, well-structured, insightful answers with smart suggestions."
+    ),
+    SWIFT(
+        displayName = "Vyom Swift",
+        shortName = "Swift",
+        tagline = "Ultra-fast minimal responses",
+        ttsPitch = 1.08f,
+        ttsRate = 1.12f,
+        promptStyle = "Be ultra-concise (1 short sentence max) for instant hands-free speed."
+    ),
+    GURU(
+        displayName = "Vyom Guru",
+        shortName = "Guru",
+        tagline = "Calm Hindi/Hinglish coach",
+        ttsPitch = 0.88f,
+        ttsRate = 0.92f,
+        promptStyle = "Speak like a wise, encouraging mentor focused on habits, discipline, clarity, and calm guidance."
+    )
+}
+
 data class HabitItem(
     val id: Long,
     val title: String,
@@ -144,7 +186,8 @@ data class TaskItem(
     val isDone: Boolean,
     val syncKey: String = "",
     val updatedAt: Long = 0L,
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+    val reminderTime: String? = null
 )
 
 data class ChatMessage(

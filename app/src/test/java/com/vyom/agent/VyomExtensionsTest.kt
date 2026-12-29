@@ -3,6 +3,7 @@ package com.vyom.agent
 import com.vyom.agent.core.LocalCommandParser
 import com.vyom.agent.core.VyomConversationMemory
 import com.vyom.agent.model.AgentAction
+import com.vyom.agent.reminders.ReminderTimeParser
 import com.vyom.agent.service.WakeWordMatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,6 +31,39 @@ class VyomExtensionsTest {
 
         val miss = WakeWordMatcher.match("turn on bluetooth")
         assertFalse(miss.matched)
+    }
+
+    @Test
+    fun supportsPhoneticWakeVariantsWithoutFalsePositives() {
+        val byom = WakeWordMatcher.match("hey byom light on")
+        assertTrue(byom.matched)
+        assertEquals("light on", byom.trailingCommand)
+
+        val hindiPhonetic = WakeWordMatcher.match("हे वियोम टॉर्च चालू करो")
+        assertTrue(hindiPhonetic.matched)
+        assertEquals("टॉर्च चालू करो", hindiPhonetic.trailingCommand)
+
+        val viom = WakeWordMatcher.match("suno viom")
+        assertTrue(viom.matched)
+        assertNull(viom.trailingCommand)
+
+        val okOm = WakeWordMatcher.match("ok om")
+        assertTrue(okOm.matched)
+        assertNull(okOm.trailingCommand)
+
+        val falsePositive = WakeWordMatcher.match("axiom is a math concept")
+        assertFalse(falsePositive.matched)
+    }
+
+    @Test
+    fun parsesReminderTimesFromNaturalTitles() {
+        assertEquals(9 to 0, ReminderTimeParser.extractHourMinute("9 am morning walk"))
+        assertEquals(7 to 0, ReminderTimeParser.extractHourMinute("subah 7 baje medicine"))
+        assertEquals(18 to 30, ReminderTimeParser.extractHourMinute("shaam 6:30 baje gym"))
+        assertNull(ReminderTimeParser.extractHourMinute("Drink 3L water"))
+        assertNull(ReminderTimeParser.extractHourMinute("Read 20 pages"))
+        assertEquals("9:00 AM", ReminderTimeParser.format12h("09:00"))
+        assertEquals("6:30 PM", ReminderTimeParser.format12h("18:30"))
     }
 
     @Test

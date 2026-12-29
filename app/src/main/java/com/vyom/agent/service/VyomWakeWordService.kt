@@ -25,6 +25,7 @@ import com.vyom.agent.core.VyomOrchestrator
 import com.vyom.agent.data.VyomDatabase
 import com.vyom.agent.data.VyomPrefs
 import com.vyom.agent.model.DetectedLanguage
+import com.vyom.agent.model.LanguageMode
 import com.vyom.agent.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,10 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
         var isRunning: Boolean = false
             private set
 
+        @Volatile
+        var lastHeardText: String = ""
+            private set
+
         fun start(context: Context) {
             val intent = Intent(context, VyomWakeWordService::class.java)
             ContextCompat.startForegroundService(context, intent)
@@ -69,7 +74,10 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
     private var destroyed = false
     private var pausedForOverlay = false
     private var awaitingFollowUp = false
+    private var handledCurrentCycle = false
+    private var lastTriggerMs = 0L
     private var consecutiveErrors = 0
+    private var cycleCount = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -90,7 +98,7 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
         }
 
         startForeground(NOTIFICATION_ID, buildNotification("Listening for \"Hey Vyom\"…"))
-        scheduleListen(delayMs = 250)
+        scheduleListen(delayMs = 200)
         return START_STICKY
     }
 
@@ -109,7 +117,7 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
     fun resumeAfterOverlay() {
         if (!pausedForOverlay) return
         pausedForOverlay = false
-        scheduleListen(delayMs = 600L)
+        scheduleListen(delayMs = 500L)
     }
 
     override fun onDestroy() {
@@ -130,9 +138,21 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
         handler.postDelayed({ startListeningCycle() }, delayMs)
     }
 
+    private fun nextLocale(): String {
+        return when (prefs.languageMode) {
+            LanguageMode.ENGLISH -> "en-IN"
+            LanguageMode.HINDI -> "hi-IN"
+            LanguageMode.HINGLISH -> "en-IN"
+            LanguageMode.AUTO -> if (cycleCount % 2 == 0) "en-IN" else "hi-IN"
+        }
+    }
+
     private fun startListeningCycle() {
         if (destroyed || pausedForOverlay || !prefs.wakeWordEnabled) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+
+        handledCurrentCycle = false
+        cycleCount++
 
         runCatching {
             recognizer?.destroy()
@@ -149,6 +169,7 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
                     override fun onEndOfSpeech() = Unit
 
                     override fun onError(error: Int) {
+                        if (handledCurrentCycle) return
                         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                             updateNotification("Mic permission missing — wake word paused")
                             prefs.wakeWordEnabled = false
@@ -162,46 +183,75 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
                         consecutiveErrors++
                         val backoff = when (error) {
                             SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                            SpeechRecognizer.ERROR_AUDIO -> 2500L
+                            SpeechRecognizer.ERROR_AUDIO -> 1800L
                             SpeechRecognizer.ERROR_NO_MATCH,
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 450L
-                            else -> (1000L * consecutiveErrors.coerceAtMost(5))
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 250L
+                            else -> (800L * consecutiveErrors.coerceAtMost(4))
                         }
                         scheduleListen(backoff)
                     }
 
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (handledCurrentCycle || awaitingFollowUp) return
+                        val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        val first = partials.firstOrNull().orEmpty()
+                        if (first.isNotBlank()) lastHeardText = first
+
+                        // Trigger immediately on bare wake word from partial results (don't cut off one-shot commands!)
+                        val match = partials.asSequence()
+                            .map { WakeWordMatcher.match(it, prefs.wakeWordsCsv) }
+                            .firstOrNull { it.matched && it.trailingCommand.isNullOrBlank() }
+
+                        if (match != null && allowTrigger()) {
+                            handledCurrentCycle = true
+                            runCatching { recognizer?.stopListening() }
+                            onBareWakeDetected()
+                        }
+                    }
+
                     override fun onResults(results: Bundle?) {
+                        if (handledCurrentCycle) return
                         consecutiveErrors = 0
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        matches.firstOrNull()?.takeIf { it.isNotBlank() }?.let { lastHeardText = it }
                         handleCandidates(matches)
                     }
 
-                    override fun onPartialResults(partialResults: Bundle?) = Unit
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 })
             }
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.languageMode.speechLocale)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, nextLocale())
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
             }
             recognizer?.startListening(intent)
         }.onFailure {
-            scheduleListen(3000L)
+            scheduleListen(2000L)
         }
     }
 
+    private fun allowTrigger(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastTriggerMs < 2200L) return false
+        lastTriggerMs = now
+        return true
+    }
+
     private fun handleCandidates(candidates: List<String>) {
-        // If we just heard the bare wake word over YouTube, treat this entire utterance as the command!
         if (awaitingFollowUp) {
             awaitingFollowUp = false
             val command = candidates.firstOrNull { it.isNotBlank() }
             if (!command.isNullOrBlank()) {
+                handledCurrentCycle = true
                 runBackgroundCommand(command)
             } else {
                 VyomFloatingService.instance?.setIdleState()
-                scheduleListen(400L)
+                scheduleListen(300L)
             }
             return
         }
@@ -212,16 +262,25 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
             .firstOrNull { it.matched }
 
         if (match == null) {
-            scheduleListen(350L)
+            scheduleListen(250L)
+            return
+        }
+        if (!allowTrigger()) {
+            scheduleListen(600L)
             return
         }
 
+        handledCurrentCycle = true
         val trailing = match.trailingCommand
         if (!trailing.isNullOrBlank()) {
-            // One-shot command right after wake word! e.g. "Hey Vyom scroll down"
             runBackgroundCommand(trailing)
-        } else if (Settings.canDrawOverlays(this) && prefs.floatingBubbleEnabled) {
-            // Stay right inside YouTube / current app! Show bubble listening and capture follow-up command
+        } else {
+            onBareWakeDetected()
+        }
+    }
+
+    private fun onBareWakeDetected() {
+        if (Settings.canDrawOverlays(this) && prefs.floatingBubbleEnabled) {
             if (!VyomFloatingService.isRunning) {
                 VyomFloatingService.start(this, "Haan bolo, sun raha hoon…")
             } else {
@@ -229,16 +288,15 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
             }
             awaitingFollowUp = true
             updateNotification("Heard wake word — listening for command…")
-            scheduleListen(300L)
+            scheduleListen(200L)
         } else {
-            // No overlay permission: fall back to opening Vyom directly into voice mode
             updateNotification("Heard wake word — opening Vyom")
             val launch = Intent(this, MainActivity::class.java).apply {
                 action = Intent.ACTION_VOICE_COMMAND
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
             startActivity(launch)
-            scheduleListen(4000L)
+            scheduleListen(3500L)
         }
     }
 
@@ -253,7 +311,7 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
                 speak(res.reply, res.language)
             } else {
                 VyomFloatingService.instance?.showStatus(res.reply, autoHideMs = 4000L)
-                scheduleListen(1800L)
+                scheduleListen(1500L)
             }
         }
     }
@@ -266,14 +324,14 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
                 override fun onDone(utteranceId: String?) {
                     handler.post {
                         VyomFloatingService.instance?.setIdleState()
-                        scheduleListen(500L)
+                        scheduleListen(400L)
                     }
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     handler.post {
                         VyomFloatingService.instance?.setIdleState()
-                        scheduleListen(600L)
+                        scheduleListen(500L)
                     }
                 }
             })
@@ -281,12 +339,16 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(text: String, lang: DetectedLanguage) {
+        val persona = prefs.selectedPersona
         val locale = when (lang) {
             DetectedLanguage.HINDI -> Locale("hi", "IN")
             DetectedLanguage.HINGLISH, DetectedLanguage.ENGLISH -> Locale("en", "IN")
         }
         tts?.language = locale
-        val short = if (text.length > 220) text.take(220) else text
+        tts?.setPitch(persona.ttsPitch)
+        tts?.setSpeechRate(persona.ttsRate)
+        val clean = text.replace(Regex("[*#`_]+"), "").replace(Regex("\\s+"), " ").trim()
+        val short = if (clean.length > 360) clean.take(360) else clean
         tts?.speak(short, TextToSpeech.QUEUE_FLUSH, null, "vyom_wake_${System.currentTimeMillis()}")
     }
 

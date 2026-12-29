@@ -72,4 +72,34 @@ class VyomPrefs(context: Context) {
     var defaultCity: String
         get() = prefs.getString("default_city", "") ?: ""
         set(value) = prefs.edit().putString("default_city", value.trim()).apply()
+
+    // Active AI Persona / Mode on Home screen
+    var selectedPersona: com.vyom.agent.model.VyomPersona
+        get() {
+            val saved = prefs.getString("selected_persona", com.vyom.agent.model.VyomPersona.VYOM.name)
+            return runCatching { com.vyom.agent.model.VyomPersona.valueOf(saved ?: "VYOM") }
+                .getOrDefault(com.vyom.agent.model.VyomPersona.VYOM)
+        }
+        set(value) = prefs.edit().putString("selected_persona", value.name).apply()
+
+    // Duplicate alarm guard (tracks "HH:mm" alarms already handed to Android Clock)
+    fun hasScheduledAlarm(hour: Int, minute: Int): Boolean {
+        val key = String.format("%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        val set = prefs.getStringSet("scheduled_alarms", emptySet()) ?: emptySet()
+        return key in set
+    }
+
+    fun recordScheduledAlarm(hour: Int, minute: Int) {
+        val key = String.format("%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        val updated = (prefs.getStringSet("scheduled_alarms", emptySet()) ?: emptySet()).toMutableSet()
+        updated.add(key)
+        prefs.edit().putStringSet("scheduled_alarms", updated).apply()
+    }
+
+    fun clearScheduledAlarm(hour: Int, minute: Int) {
+        val key = String.format("%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        val updated = (prefs.getStringSet("scheduled_alarms", emptySet()) ?: emptySet()).toMutableSet()
+        updated.remove(key)
+        prefs.edit().putStringSet("scheduled_alarms", updated).apply()
+    }
 }

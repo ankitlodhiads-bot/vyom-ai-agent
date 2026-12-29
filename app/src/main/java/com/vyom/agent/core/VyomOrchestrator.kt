@@ -35,21 +35,44 @@ class VyomOrchestrator(
         VyomConversationMemory.clear()
     }
 
+    @Volatile
+    private var lastCommandText: String = ""
+    @Volatile
+    private var lastCommandTimeMs: Long = 0L
+
     suspend fun handleCommand(
         rawText: String,
         onCallConfirmNeeded: ((target: String, speakerOn: Boolean) -> Unit)? = null
     ): ExecutionResult {
         val text = rawText.trim()
-        val historyWithCurrent = VyomConversationMemory.buildHistoryWithCurrent(text)
+        val normCmd = text.lowercase().replace(Regex("\\s+"), " ")
+        val now = System.currentTimeMillis()
+        // Prevent accidental double execution from mic bounce / double-tap / wake+bubble overlap
+        if (normCmd.isNotBlank() && normCmd == lastCommandText && (now - lastCommandTimeMs) < 3000L) {
+            val lang = LanguageDetector.detect(text, prefs.languageMode)
+            return ExecutionResult(
+                true,
+                LanguageDetector.pick(lang, "Already ran that just now.", "यह कमांड अभी-अभी चलाया जा चुका है।", "Yeh command abhi-abhi chal gaya hai — dobara nahi chalaya."),
+                "DEDUP",
+                lang,
+                "Local"
+            )
+        }
+        lastCommandText = normCmd
+        lastCommandTimeMs = now
 
-        // Hybrid AI Brain: pass rolling multi-turn conversation history to Gemini so follow-ups like "haan/yes" work!
+        val historyWithCurrent = VyomConversationMemory.buildHistoryWithCurrent(text)
+        val persona = prefs.selectedPersona
+
+        // Hybrid AI Brain: pass rolling multi-turn conversation history + active persona style to Gemini
         val commands: List<ParsedCommand> = if (prefs.geminiApiKey.isNotBlank()) {
             gemini.interpretMulti(
                 userText = text,
                 rawApiKey = prefs.geminiApiKey,
                 model = prefs.geminiModel,
                 preferredMode = prefs.languageMode,
-                history = historyWithCurrent
+                history = historyWithCurrent,
+                personaPrompt = persona.promptStyle
             )?.takeIf { it.isNotEmpty() }
                 ?: LocalCommandParser.parseMulti(text, prefs.languageMode)
         } else {
@@ -262,13 +285,41 @@ class VyomOrchestrator(
             }
 
             is AgentAction.AddHabit -> {
-                db.addHabit(a.title, a.reminderTime)
-                val reply = LanguageDetector.pick(
-                    l,
-                    "Habit added: \"${a.title}\"",
-                    "नई हैबिट जोड़ी गई: \"${a.title}\"",
-                    "Habit add ho gayi: \"${a.title}\""
-                )
+                val parsedTime = a.reminderTime?.let {
+                    com.vyom.agent.reminders.ReminderTimeParser.extractHourMinute(it)
+                        ?: com.vyom.agent.reminders.ReminderTimeParser.parse24h(it)
+                } ?: com.vyom.agent.reminders.ReminderTimeParser.extractHourMinute(a.title)
+                val time24 = parsedTime?.let { com.vyom.agent.reminders.ReminderTimeParser.format24h(it.first, it.second) }
+                val existing = db.findHabitByTitle(a.title)
+                val id = db.addHabit(a.title, time24)
+                if (time24 != null) {
+                    com.vyom.agent.reminders.ReminderScheduler.scheduleHabit(context, id, a.title, time24)
+                }
+                val timeLabel = time24?.let { " at ${com.vyom.agent.reminders.ReminderTimeParser.format12h(it)}" } ?: ""
+                val reply = if (existing != null) {
+                    if (time24 != null) {
+                        LanguageDetector.pick(
+                            l,
+                            "Habit \"${existing.title}\" already exists — reminder updated$timeLabel.",
+                            "हैबिट \"${existing.title}\" पहले से है — रिमाइंडर$timeLabel पर अपडेट किया।",
+                            "Habit \"${existing.title}\" pehle se hai — reminder$timeLabel set kar diya."
+                        )
+                    } else {
+                        LanguageDetector.pick(
+                            l,
+                            "Habit \"${existing.title}\" already exists — didn't add a duplicate.",
+                            "हैबिट \"${existing.title}\" पहले से मौजूद है।",
+                            "Habit \"${existing.title}\" pehle se hai — duplicate nahi joda."
+                        )
+                    }
+                } else {
+                    LanguageDetector.pick(
+                        l,
+                        "Habit added: \"${a.title}\"$timeLabel",
+                        "नई हैबिट जोड़ी गई: \"${a.title}\"$timeLabel",
+                        "Habit add ho gayi: \"${a.title}\"$timeLabel"
+                    )
+                }
                 ExecutionResult(true, reply, "HABIT+", l, eng)
             }
 
@@ -290,27 +341,47 @@ class VyomOrchestrator(
             AgentAction.ListHabits -> {
                 val habits = db.getHabits()
                 val reply = if (habits.isEmpty()) {
-                    LanguageDetector.pick(l, "No habits yet. Say \"add habit drink water\".", "अभी कोई हैबिट नहीं है।", "Abhi koi habit nahi hai. Bolo \"add habit drink water\".")
+                    LanguageDetector.pick(l, "No habits yet. Say \"add habit 9 am morning walk\".", "अभी कोई हैबिट नहीं है।", "Abhi koi habit nahi hai. Bolo \"add habit 9 am morning walk\".")
                 } else {
-                    habits.joinToString("\n") { "${if (it.completedToday) "✓" else "○"} ${it.title} (${it.streak}d)" }
+                    habits.joinToString("\n") {
+                        val rem = it.reminderTime?.let { r -> " ⏰${com.vyom.agent.reminders.ReminderTimeParser.format12h(r)}" } ?: ""
+                        "${if (it.completedToday) "✓" else "○"} ${it.title}$rem (${it.streak}d)"
+                    }
                 }
                 ExecutionResult(true, reply, "HABITS", l, eng)
             }
 
             is AgentAction.AddTask -> {
-                db.addTask(a.title, a.dueLabel)
+                val parsedTime = com.vyom.agent.reminders.ReminderTimeParser.extractHourMinute(a.title)
+                val time24 = parsedTime?.let { com.vyom.agent.reminders.ReminderTimeParser.format24h(it.first, it.second) }
+                val existing = db.findTaskByTitle(a.title)
+                val id = db.addTask(a.title, a.dueLabel, time24)
+                if (time24 != null) {
+                    com.vyom.agent.reminders.ReminderScheduler.scheduleTask(context, id, a.title, time24)
+                }
                 val due = if (a.dueLabel != null) " (${a.dueLabel})" else ""
-                val reply = LanguageDetector.pick(
-                    l,
-                    "Task added: \"${a.title}\"$due",
-                    "टास्क जोड़ा गया: \"${a.title}\"$due",
-                    "Task add ho gaya: \"${a.title}\"$due"
-                )
+                val timeLabel = time24?.let { " ⏰${com.vyom.agent.reminders.ReminderTimeParser.format12h(it)}" } ?: ""
+                val reply = if (existing != null) {
+                    LanguageDetector.pick(
+                        l,
+                        "Task \"${existing.title}\" already exists — didn't add a duplicate.",
+                        "टास्क \"${existing.title}\" पहले से मौजूद है।",
+                        "Task \"${existing.title}\" pehle se hai — duplicate nahi joda."
+                    )
+                } else {
+                    LanguageDetector.pick(
+                        l,
+                        "Task added: \"${a.title}\"$due$timeLabel",
+                        "टास्क जोड़ा गया: \"${a.title}\"$due$timeLabel",
+                        "Task add ho gaya: \"${a.title}\"$due$timeLabel"
+                    )
+                }
                 ExecutionResult(true, reply, "TASK+", l, eng)
             }
 
             is AgentAction.CompleteTask -> {
                 val t = db.completeTaskByName(a.title)
+                if (t != null) com.vyom.agent.reminders.ReminderScheduler.cancel(context, com.vyom.agent.reminders.ReminderScheduler.KIND_TASK, t.id)
                 val reply = if (t != null) {
                     LanguageDetector.pick(l, "Completed task: \"${t.title}\"", "टास्क पूरा हुआ: \"${t.title}\"", "Task complete: \"${t.title}\"")
                 } else "Task not found: \"${a.title}\""
@@ -319,6 +390,7 @@ class VyomOrchestrator(
 
             is AgentAction.DeleteTask -> {
                 val t = db.deleteTaskByName(a.title)
+                if (t != null) com.vyom.agent.reminders.ReminderScheduler.cancel(context, com.vyom.agent.reminders.ReminderScheduler.KIND_TASK, t.id)
                 val reply = if (t != null) "Deleted task: \"${t.title}\"" else "Task not found: \"${a.title}\""
                 ExecutionResult(t != null, reply, "TASK-", l, eng)
             }
@@ -328,7 +400,10 @@ class VyomOrchestrator(
                 val reply = if (tasks.isEmpty()) {
                     LanguageDetector.pick(l, "No tasks yet.", "अभी कोई टास्क नहीं है।", "Abhi koi task nahi hai.")
                 } else {
-                    tasks.joinToString("\n") { "${if (it.isDone) "✓" else "•"} ${it.title}${it.dueLabel?.let { d -> " [$d]" } ?: ""}" }
+                    tasks.joinToString("\n") {
+                        val rem = it.reminderTime?.let { r -> " ⏰${com.vyom.agent.reminders.ReminderTimeParser.format12h(r)}" } ?: ""
+                        "${if (it.isDone) "✓" else "•"} ${it.title}${it.dueLabel?.let { d -> " [$d]" } ?: ""}$rem"
+                    }
                 }
                 ExecutionResult(true, reply, "TASKS", l, eng)
             }
@@ -347,12 +422,24 @@ class VyomOrchestrator(
             }
 
             is AgentAction.SetAlarm -> {
-                val ok = productivity.setAlarm(a.hour, a.minute, a.label)
                 val timeStr = String.format("%02d:%02d", a.hour, a.minute)
-                val reply = if (ok) {
-                    LanguageDetector.pick(l, "Alarm set for $timeStr", "$timeStr का अलार्म सेट किया गया", "$timeStr ka alarm lag gaya")
-                } else "Could not set alarm"
-                ExecutionResult(ok, reply, "ALARM", l, eng)
+                val nice = com.vyom.agent.reminders.ReminderTimeParser.format12h(timeStr)
+                if (prefs.hasScheduledAlarm(a.hour, a.minute)) {
+                    val reply = LanguageDetector.pick(
+                        l,
+                        "An alarm for $nice is already set — didn't create a duplicate.",
+                        "$nice का अलार्म पहले से सेट है — दोबारा नहीं लगाया।",
+                        "$nice ka alarm pehle se set hai — duplicate nahi lagaya."
+                    )
+                    ExecutionResult(true, reply, "ALARM EXISTS", l, eng)
+                } else {
+                    val ok = productivity.setAlarm(a.hour, a.minute, a.label)
+                    if (ok) prefs.recordScheduledAlarm(a.hour, a.minute)
+                    val reply = if (ok) {
+                        LanguageDetector.pick(l, "Alarm set for $nice", "$nice का अलार्म सेट किया गया", "$nice ka alarm lag gaya")
+                    } else "Could not set alarm"
+                    ExecutionResult(ok, reply, "ALARM", l, eng)
+                }
             }
 
             is AgentAction.SetTimer -> {

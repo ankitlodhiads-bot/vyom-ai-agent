@@ -33,11 +33,14 @@
     <!-- Alarms & Timers (Calendar uses ACTION_INSERT/VIEW intents, no calendar perms needed) -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
-    <!-- Notifications & Foreground Wake-Word Listening -->
+    <!-- Notifications, Reminders & Foreground Wake-Word Listening -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -121,6 +124,23 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/vyom_widget_info" />
+        </receiver>
+
+        <!-- Exact reminders for Habits & Tasks -->
+        <receiver
+            android:name=".reminders.ReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.vyom.agent.ACTION_REMINDER_DONE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".reminders.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
         </receiver>
 
     </application>

@@ -4,13 +4,17 @@ import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.app.NotificationManager
+import android.app.TimePickerDialog
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -23,6 +27,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,6 +46,9 @@ import com.vyom.agent.databinding.ActivityMainBinding
 import com.vyom.agent.model.ChatMessage
 import com.vyom.agent.model.DetectedLanguage
 import com.vyom.agent.model.LanguageMode
+import com.vyom.agent.model.VyomPersona
+import com.vyom.agent.reminders.ReminderScheduler
+import com.vyom.agent.reminders.ReminderTimeParser
 import com.vyom.agent.service.VyomAccessibilityService
 import com.vyom.agent.service.VyomFloatingService
 import com.vyom.agent.service.VyomWakeWordService
@@ -65,8 +73,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var ttsReady = false
     private var isListening = false
     private var isSpeaking = false
+    private var pausedWakeForMic = false
     private var pulseAnimator: ObjectAnimator? = null
+    private var ambientGlowAnimator: ObjectAnimator? = null
+    private var sideGlowAnimators: List<ObjectAnimator> = emptyList()
     private var waveAnimators: List<ObjectAnimator> = emptyList()
+    private val personaViews = mutableMapOf<VyomPersona, TextView>()
     private var shouldResetToHome = false
     private var skipNextHomeReset = false
 
@@ -87,6 +99,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         cloudSync = CloudSyncManager(db, prefs)
         tts = TextToSpeech(this, this)
 
+        setupPersonaStrip()
         setupChat()
         setupQuickChips()
         setupVoiceOrb()
@@ -95,14 +108,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setupSettings()
         refreshEngineBadge()
         showHomeTab()
-
-        appendMessage(
-            ChatMessage(
-                isUser = false,
-                text = "Namaste! Main Vyom hoon — aapka personal AI agent.\nSpeak or type in English, हिन्दी, or Hinglish to control your phone, settings, calls, apps, habits, tasks, calendar, maps, or research.",
-                meta = "VYOM • READY"
-            )
-        )
+        updateAmbientGlow(active = false)
+        runCatching { ReminderScheduler.rescheduleAll(this) }
 
         handleLaunchIntent(intent)
     }
@@ -159,6 +166,112 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         VyomWidgetProvider.refreshAll(this)
     }
 
+    private fun setupPersonaStrip() {
+        binding.personaStrip.removeAllViews()
+        personaViews.clear()
+        val dp = resources.displayMetrics.density
+        VyomPersona.entries.forEach { persona ->
+            val pill = TextView(this).apply {
+                text = persona.shortName
+                textSize = 12f
+                setPadding((14 * dp).toInt(), (7 * dp).toInt(), (14 * dp).toInt(), (7 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = (8 * dp).toInt()
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    prefs.selectedPersona = persona
+                    applyPersonaUi(persona)
+                }
+            }
+            personaViews[persona] = pill
+            binding.personaStrip.addView(pill)
+        }
+        applyPersonaUi(prefs.selectedPersona)
+    }
+
+    private fun applyPersonaUi(persona: VyomPersona) {
+        personaViews.forEach { (p, view) ->
+            val selected = p == persona
+            view.setBackgroundResource(if (selected) R.drawable.bg_persona_selected else R.drawable.bg_card)
+            view.setTextColor(
+                ContextCompat.getColor(
+                    this,
+                    if (selected) R.color.vyom_text else R.color.vyom_text_muted
+                )
+            )
+            view.alpha = if (selected) 1f else 0.78f
+            view.paint.isFakeBoldText = selected
+        }
+
+        binding.tvActiveModelName.text = persona.displayName
+        binding.tvActiveModelTagline.text = persona.tagline
+
+        val (glowRes, sideColorHex) = when (persona) {
+            VyomPersona.VYOM -> R.drawable.bg_ambient_vyom to "#6C8CFF"
+            VyomPersona.EXTRAORDINARY -> R.drawable.bg_ambient_extraordinary to "#A855F7"
+            VyomPersona.SWIFT -> R.drawable.bg_ambient_swift to "#10B981"
+            VyomPersona.GURU -> R.drawable.bg_ambient_guru to "#F59E0B"
+        }
+        binding.ambientGlowView.setBackgroundResource(glowRes)
+        val tint = ColorStateList.valueOf(Color.parseColor(sideColorHex))
+        binding.ambientSideLeft.backgroundTintList = tint
+        binding.ambientSideRight.backgroundTintList = tint
+        updateAmbientGlow(active = isSpeaking || isListening)
+    }
+
+    private fun updateAmbientGlow(active: Boolean) {
+        ambientGlowAnimator?.cancel()
+        sideGlowAnimators.forEach { it.cancel() }
+
+        if (active) {
+            ambientGlowAnimator = ObjectAnimator.ofPropertyValuesHolder(
+                binding.ambientGlowView,
+                PropertyValuesHolder.ofFloat(View.ALPHA, 0.50f, 0.96f, 0.50f),
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1.0f, 1.18f, 1.0f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1.0f, 1.18f, 1.0f)
+            ).apply {
+                duration = 1100L
+                repeatCount = ObjectAnimator.INFINITE
+                start()
+            }
+            sideGlowAnimators = listOf(binding.ambientSideLeft, binding.ambientSideRight).map { strip ->
+                ObjectAnimator.ofPropertyValuesHolder(
+                    strip,
+                    PropertyValuesHolder.ofFloat(View.ALPHA, 0.36f, 0.95f, 0.36f),
+                    PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.86f, 1.24f, 0.86f)
+                ).apply {
+                    duration = 950L
+                    repeatCount = ObjectAnimator.INFINITE
+                    start()
+                }
+            }
+        } else {
+            binding.ambientGlowView.scaleX = 1f
+            binding.ambientGlowView.scaleY = 1f
+            binding.ambientSideLeft.scaleY = 1f
+            binding.ambientSideRight.scaleY = 1f
+            ambientGlowAnimator = ObjectAnimator.ofFloat(
+                binding.ambientGlowView, View.ALPHA, 0.24f, 0.42f, 0.24f
+            ).apply {
+                duration = 3200L
+                repeatCount = ObjectAnimator.INFINITE
+                start()
+            }
+            sideGlowAnimators = listOf(binding.ambientSideLeft, binding.ambientSideRight).map { strip ->
+                ObjectAnimator.ofFloat(strip, View.ALPHA, 0.14f, 0.28f, 0.14f).apply {
+                    duration = 3200L
+                    repeatCount = ObjectAnimator.INFINITE
+                    start()
+                }
+            }
+        }
+    }
+
     private fun setupChat() {
         binding.rvChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         binding.rvChat.adapter = chatAdapter
@@ -167,13 +280,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             orchestrator.clearConversation()
             chatAdapter.clear()
             showHomeTab()
-            appendMessage(
-                ChatMessage(
-                    isUser = false,
-                    text = "Fresh chat started! Previous context cleared — ab kya karna hai?",
-                    meta = "VYOM • NEW CHAT"
-                )
-            )
             Toast.makeText(this, "Started new chat", Toast.LENGTH_SHORT).show()
         }
 
@@ -289,6 +395,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
+        if (VyomWakeWordService.isRunning) {
+            VyomWakeWordService.instance?.pauseForOverlay()
+            pausedWakeForMic = true
+        }
+
         speechRecognizer?.destroy()
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
@@ -310,10 +421,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
                 override fun onError(error: Int) {
                     setListeningUi(false, getString(R.string.tap_to_speak))
+                    resumeWakeIfPaused()
                 }
                 override fun onResults(results: Bundle?) {
                     val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                     setListeningUi(false, getString(R.string.tap_to_speak))
+                    resumeWakeIfPaused()
                     if (!spoken.isNullOrBlank()) {
                         runCommand(spoken)
                     }
@@ -337,9 +450,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         speechRecognizer?.startListening(intent)
     }
 
+    private fun resumeWakeIfPaused() {
+        if (pausedWakeForMic) {
+            pausedWakeForMic = false
+            VyomWakeWordService.instance?.resumeAfterOverlay()
+        }
+    }
+
     private fun stopVoiceListening() {
         speechRecognizer?.stopListening()
         setListeningUi(false, getString(R.string.tap_to_speak))
+        resumeWakeIfPaused()
     }
 
     private fun setListeningUi(active: Boolean, status: String) {
@@ -358,22 +479,25 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (active) {
             pulseAnimator?.start()
             startWaveAnimation()
+            updateAmbientGlow(active = true)
         } else {
             pulseAnimator?.cancel()
             binding.btnVoiceOrb.scaleX = 1f
             binding.btnVoiceOrb.scaleY = 1f
             stopWaveAnimation()
+            updateAmbientGlow(active = isSpeaking)
         }
     }
 
     private fun setSpeakingUi(active: Boolean) {
         isSpeaking = active
         if (active) {
-            binding.tvVoiceStatus.text = "Vyom bol raha hai… (tap orb to stop)"
+            binding.tvVoiceStatus.text = "${prefs.selectedPersona.displayName} bol raha hai… (tap orb to stop)"
             binding.tvVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.vyom_accent))
             binding.btnVoiceOrb.setBackgroundResource(R.drawable.bg_voice_orb_speaking)
             pulseAnimator?.start()
             startWaveAnimation()
+            updateAmbientGlow(active = true)
         } else if (!isListening) {
             binding.tvVoiceStatus.text = getString(R.string.tap_to_speak)
             binding.tvVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.vyom_text_muted))
@@ -382,6 +506,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             binding.btnVoiceOrb.scaleX = 1f
             binding.btnVoiceOrb.scaleY = 1f
             stopWaveAnimation()
+            updateAmbientGlow(active = false)
         }
     }
 
@@ -459,7 +584,29 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.btnAddHabit.setOnClickListener {
             val title = binding.etNewHabit.text.toString().trim()
             if (title.isNotEmpty()) {
-                db.addHabit(title)
+                val parsedTime = ReminderTimeParser.extractHourMinute(title)
+                    ?.let { ReminderTimeParser.format24h(it.first, it.second) }
+                val existing = db.findHabitByTitle(title)
+                val id = db.addHabit(title, parsedTime)
+                if (existing != null) {
+                    if (parsedTime != null) {
+                        ReminderScheduler.scheduleHabit(this, existing.id, existing.title, parsedTime)
+                        Toast.makeText(
+                            this,
+                            "Habit already exists — reminder updated to ${ReminderTimeParser.format12h(parsedTime)}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        Toast.makeText(this, "Habit already exists", Toast.LENGTH_SHORT).show()
+                    }
+                } else if (parsedTime != null) {
+                    ReminderScheduler.scheduleHabit(this, id, title, parsedTime)
+                    Toast.makeText(
+                        this,
+                        "Habit added with daily reminder at ${ReminderTimeParser.format12h(parsedTime)}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
                 binding.etNewHabit.text?.clear()
                 onPlannerChanged()
             }
@@ -467,7 +614,29 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.btnAddTask.setOnClickListener {
             val title = binding.etNewTask.text.toString().trim()
             if (title.isNotEmpty()) {
-                db.addTask(title, "Today")
+                val parsedTime = ReminderTimeParser.extractHourMinute(title)
+                    ?.let { ReminderTimeParser.format24h(it.first, it.second) }
+                val existing = db.findTaskByTitle(title)
+                val id = db.addTask(title, "Today", parsedTime)
+                if (existing != null) {
+                    if (parsedTime != null) {
+                        ReminderScheduler.scheduleTask(this, existing.id, existing.title, parsedTime)
+                        Toast.makeText(
+                            this,
+                            "Task already exists — reminder updated to ${ReminderTimeParser.format12h(parsedTime)}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        Toast.makeText(this, "Task already exists", Toast.LENGTH_SHORT).show()
+                    }
+                } else if (parsedTime != null) {
+                    ReminderScheduler.scheduleTask(this, id, title, parsedTime)
+                    Toast.makeText(
+                        this,
+                        "Task added with reminder at ${ReminderTimeParser.format12h(parsedTime)}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
                 binding.etNewTask.text?.clear()
                 onPlannerChanged()
             }
@@ -494,23 +663,50 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.listHabits.removeAllViews()
         val habits = db.getHabits()
         if (habits.isEmpty()) {
-            binding.listHabits.addView(emptyHint("No habits yet — add above or say \"add habit read 20 mins\""))
+            binding.listHabits.addView(emptyHint("No habits yet — add above or say \"9 am morning walk habit add karo\""))
         } else {
             habits.forEach { habit ->
                 val row = inflater.inflate(R.layout.item_checkable, binding.listHabits, false)
                 val cb = row.findViewById<CheckBox>(R.id.cbDone)
                 val title = row.findViewById<TextView>(R.id.tvItemTitle)
                 val sub = row.findViewById<TextView>(R.id.tvItemSub)
+                val btnTime = row.findViewById<TextView>(R.id.btnReminderTime)
                 val del = row.findViewById<TextView>(R.id.btnDelete)
                 cb.isChecked = habit.completedToday
                 title.text = habit.title
                 sub.visibility = View.VISIBLE
                 sub.text = "🔥 ${habit.streak} day streak"
+                btnTime.text = if (!habit.reminderTime.isNullOrBlank()) {
+                    "⏰ ${ReminderTimeParser.format12h(habit.reminderTime)}"
+                } else {
+                    "⏰ Set"
+                }
+                btnTime.setOnClickListener {
+                    openReminderTimePicker(habit.reminderTime) { hour, minute ->
+                        val t24 = ReminderTimeParser.format24h(hour, minute)
+                        db.updateHabitReminder(habit.id, t24)
+                        ReminderScheduler.scheduleHabit(this, habit.id, habit.title, t24)
+                        Toast.makeText(
+                            this,
+                            "Daily reminder set for ${ReminderTimeParser.format12h(t24)}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        onPlannerChanged()
+                    }
+                }
+                btnTime.setOnLongClickListener {
+                    db.updateHabitReminder(habit.id, null)
+                    ReminderScheduler.cancel(this, ReminderScheduler.KIND_HABIT, habit.id)
+                    Toast.makeText(this, "Reminder cleared", Toast.LENGTH_SHORT).show()
+                    onPlannerChanged()
+                    true
+                }
                 cb.setOnCheckedChangeListener { _, _ ->
                     db.toggleHabit(habit.id)
                     onPlannerChanged()
                 }
                 del.setOnClickListener {
+                    ReminderScheduler.cancel(this, ReminderScheduler.KIND_HABIT, habit.id)
                     db.deleteHabit(habit.id)
                     onPlannerChanged()
                 }
@@ -521,13 +717,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.listTasks.removeAllViews()
         val tasks = db.getTasks()
         if (tasks.isEmpty()) {
-            binding.listTasks.addView(emptyHint("No tasks yet — add above or say \"add task buy milk\""))
+            binding.listTasks.addView(emptyHint("No tasks yet — add above or say \"add task 9 am morning walk\""))
         } else {
             tasks.forEach { task ->
                 val row = inflater.inflate(R.layout.item_checkable, binding.listTasks, false)
                 val cb = row.findViewById<CheckBox>(R.id.cbDone)
                 val title = row.findViewById<TextView>(R.id.tvItemTitle)
                 val sub = row.findViewById<TextView>(R.id.tvItemSub)
+                val btnTime = row.findViewById<TextView>(R.id.btnReminderTime)
                 val del = row.findViewById<TextView>(R.id.btnDelete)
                 cb.isChecked = task.isDone
                 title.text = task.title
@@ -535,17 +732,61 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     sub.visibility = View.VISIBLE
                     sub.text = "Due: ${task.dueLabel}"
                 }
+                btnTime.text = if (!task.reminderTime.isNullOrBlank()) {
+                    "⏰ ${ReminderTimeParser.format12h(task.reminderTime)}"
+                } else {
+                    "⏰ Set"
+                }
+                btnTime.setOnClickListener {
+                    openReminderTimePicker(task.reminderTime) { hour, minute ->
+                        val t24 = ReminderTimeParser.format24h(hour, minute)
+                        db.updateTaskReminder(task.id, t24)
+                        if (!task.isDone) {
+                            ReminderScheduler.scheduleTask(this, task.id, task.title, t24)
+                        }
+                        Toast.makeText(
+                            this,
+                            "Task reminder set for ${ReminderTimeParser.format12h(t24)}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        onPlannerChanged()
+                    }
+                }
+                btnTime.setOnLongClickListener {
+                    db.updateTaskReminder(task.id, null)
+                    ReminderScheduler.cancel(this, ReminderScheduler.KIND_TASK, task.id)
+                    Toast.makeText(this, "Reminder cleared", Toast.LENGTH_SHORT).show()
+                    onPlannerChanged()
+                    true
+                }
                 cb.setOnCheckedChangeListener { _, _ ->
-                    db.toggleTask(task.id)
+                    val updated = db.toggleTask(task.id)
+                    if (updated?.isDone == true) {
+                        ReminderScheduler.cancel(this, ReminderScheduler.KIND_TASK, task.id)
+                    } else if (updated != null && !updated.reminderTime.isNullOrBlank()) {
+                        ReminderScheduler.scheduleTask(this, updated.id, updated.title, updated.reminderTime)
+                    }
                     onPlannerChanged()
                 }
                 del.setOnClickListener {
+                    ReminderScheduler.cancel(this, ReminderScheduler.KIND_TASK, task.id)
                     db.deleteTask(task.id)
                     onPlannerChanged()
                 }
                 binding.listTasks.addView(row)
             }
         }
+    }
+
+    private fun openReminderTimePicker(current24h: String?, onPicked: (Int, Int) -> Unit) {
+        val (initHour, initMin) = ReminderTimeParser.parse24h(current24h) ?: (9 to 0)
+        TimePickerDialog(
+            this,
+            { _, hour, minute -> onPicked(hour, minute) },
+            initHour,
+            initMin,
+            false
+        ).show()
     }
 
     private fun emptyHint(text: String): TextView = TextView(this).apply {
@@ -693,6 +934,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
             startActivity(intent)
         }
+        binding.btnBatteryUnrestricted.setOnClickListener {
+            skipNextHomeReset = true
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            if (pm.isIgnoringBatteryOptimizations(packageName)) {
+                Toast.makeText(this, "Battery optimization already unrestricted ✓", Toast.LENGTH_SHORT).show()
+            } else {
+                val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                runCatching { startActivity(direct) }
+                    .onFailure {
+                        runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                    }
+            }
+        }
 
         binding.switchFloatingBubble.isChecked = prefs.floatingBubbleEnabled
         binding.switchFloatingBubble.setOnCheckedChangeListener { _, isChecked ->
@@ -748,8 +1002,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         binding.tvBubbleStatus.text = "Status: $bubbleState"
 
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val batteryUnrestricted = pm.isIgnoringBatteryOptimizations(packageName)
         val wakeState = if (VyomWakeWordService.isRunning || prefs.wakeWordEnabled) "Active" else "Off"
-        binding.tvWakeStatus.text = "Status: $wakeState — say \"Hey Vyom\" over YouTube/apps to give follow-up commands without going back."
+        val lastHeard = VyomWakeWordService.lastHeardText.trim()
+        binding.tvWakeStatus.text = buildString {
+            append("Status: $wakeState")
+            append(if (batteryUnrestricted) " • Battery: Unrestricted ✓" else " • Battery: Optimized (may sleep)")
+            if (lastHeard.isNotEmpty()) {
+                append("\nLast heard: \"$lastHeard\"")
+            } else {
+                append(" — say \"Hey Vyom\" over YouTube/apps for hands-free follow-ups.")
+            }
+        }
 
         val lastTs = prefs.lastSyncTimestamp
         if (lastTs > 0L) {
@@ -822,11 +1087,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun speak(text: String, lang: DetectedLanguage) {
         if (!prefs.speakReplies || !ttsReady) return
+        val persona = prefs.selectedPersona
         val locale = when (lang) {
             DetectedLanguage.HINDI -> Locale("hi", "IN")
             DetectedLanguage.HINGLISH, DetectedLanguage.ENGLISH -> Locale("en", "IN")
         }
         tts?.language = locale
+        tts?.setPitch(persona.ttsPitch)
+        tts?.setSpeechRate(persona.ttsRate)
         val cleanForSpeech = text
             .replace(Regex("[*#`_]+"), "")
             .replace(Regex("\\s+"), " ")
@@ -838,9 +1106,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        resumeWakeIfPaused()
         speechRecognizer?.destroy()
         tts?.shutdown()
         pulseAnimator?.cancel()
+        ambientGlowAnimator?.cancel()
+        sideGlowAnimators.forEach { it.cancel() }
         waveAnimators.forEach { it.cancel() }
     }
 }
