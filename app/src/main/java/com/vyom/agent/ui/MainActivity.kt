@@ -36,6 +36,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
 import com.vyom.agent.R
 import com.vyom.agent.core.LanguageDetector
@@ -304,6 +305,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun setupChat() {
         binding.rvChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         binding.rvChat.adapter = chatAdapter
+        binding.rvChat.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                applyChatBubbleFade()
+            }
+        })
+        binding.rvChat.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyChatBubbleFade()
+        }
 
         binding.btnNewChat.setOnClickListener {
             orchestrator.clearConversation()
@@ -567,6 +576,27 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun appendMessage(msg: ChatMessage) {
         chatAdapter.add(msg)
         binding.rvChat.scrollToPosition(chatAdapter.itemCount - 1)
+        binding.rvChat.post { applyChatBubbleFade() }
+    }
+
+    private fun applyChatBubbleFade() {
+        val rv = binding.rvChat
+        val h = rv.height.toFloat()
+        if (h <= 0f) return
+        val fadeFloor = h * 0.86f
+        val topExit = h * 0.14f
+        val count = rv.childCount
+        for (i in 0 until count) {
+            val child = rv.getChildAt(i)
+            val norm = (child.bottom.toFloat() / fadeFloor).coerceIn(0f, 1f)
+            val baseAlpha = (norm * norm).coerceIn(0f, 0.96f)
+            child.alpha = if (child.top < topExit && count > 1) {
+                val topFactor = (child.top.toFloat() / topExit).coerceIn(0f, 1f)
+                baseAlpha * topFactor
+            } else {
+                baseAlpha
+            }
+        }
     }
 
     private fun setupNavigation() {

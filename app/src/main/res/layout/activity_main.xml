@@ -116,118 +116,103 @@
                     android:orientation="horizontal" />
             </HorizontalScrollView>
 
-            <!-- Upper Stage: Active AI Model Portrait with Ambient Light Glow (ALWAYS clearly visible!) -->
+            <!-- Main Stage: Big Centered AI Model Portrait + Side Label + Seamless Faded Chat -->
             <FrameLayout
+                android:id="@+id/homeStage"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1">
 
-                <!-- Ambient radial glow around active AI model (brightens & breathes while speaking/listening) -->
+                <!-- Ambient radial glow centered behind active AI model (brightens & breathes while speaking/listening) -->
                 <View
                     android:id="@+id/ambientGlowView"
-                    android:layout_width="290dp"
-                    android:layout_height="290dp"
-                    android:layout_gravity="top|center_horizontal"
-                    android:layout_marginTop="0dp"
-                    android:alpha="0.38"
+                    android:layout_width="340dp"
+                    android:layout_height="340dp"
+                    android:layout_gravity="center"
+                    android:alpha="0.40"
                     android:background="@drawable/bg_ambient_vyom" />
 
-                <!-- Subtle side ambient light strips that softly glow while Vyom talks -->
+                <!-- Subtle side ambient light strips that softly glow while speaking -->
                 <View
                     android:id="@+id/ambientSideLeft"
                     android:layout_width="6dp"
-                    android:layout_height="170dp"
-                    android:layout_gravity="top|start"
-                    android:layout_marginTop="56dp"
+                    android:layout_height="190dp"
+                    android:layout_gravity="center_vertical|start"
                     android:alpha="0.22"
                     android:background="@drawable/bg_wave_bar" />
 
                 <View
                     android:id="@+id/ambientSideRight"
                     android:layout_width="6dp"
-                    android:layout_height="170dp"
-                    android:layout_gravity="top|end"
-                    android:layout_marginTop="56dp"
+                    android:layout_height="190dp"
+                    android:layout_gravity="center_vertical|end"
                     android:alpha="0.22"
                     android:background="@drawable/bg_wave_bar" />
 
-                <!-- Active AI Model Avatar & Title (always sharp in upper half!) -->
+                <!-- Big Centered Active AI Model Portrait (tap to switch model) -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardActiveCore"
+                    android:layout_width="208dp"
+                    android:layout_height="208dp"
+                    android:layout_gravity="center"
+                    app:cardBackgroundColor="@color/vyom_surface_elevated"
+                    app:cardCornerRadius="104dp"
+                    app:cardElevation="14dp"
+                    app:strokeColor="@color/vyom_accent"
+                    app:strokeWidth="3dp">
+
+                    <ImageView
+                        android:id="@+id/ivActiveCore"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="Active AI model"
+                        android:scaleType="centerCrop"
+                        android:src="@drawable/model_vyom" />
+                </com.google.android.material.card.MaterialCardView>
+
+                <!-- Active AI Model Name & Tagline placed cleanly on the side -->
                 <LinearLayout
                     android:id="@+id/activePersonaStage"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_gravity="top|center_horizontal"
-                    android:layout_marginTop="48dp"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:paddingHorizontal="20dp">
-
-                    <com.google.android.material.card.MaterialCardView
-                        android:id="@+id/cardActiveCore"
-                        android:layout_width="148dp"
-                        android:layout_height="148dp"
-                        app:cardBackgroundColor="@color/vyom_surface_elevated"
-                        app:cardCornerRadius="74dp"
-                        app:cardElevation="10dp"
-                        app:strokeColor="@color/vyom_accent"
-                        app:strokeWidth="3dp">
-
-                        <ImageView
-                            android:id="@+id/ivActiveCore"
-                            android:layout_width="match_parent"
-                            android:layout_height="match_parent"
-                            android:contentDescription="Active AI model"
-                            android:scaleType="centerCrop"
-                            android:src="@drawable/model_vyom" />
-                    </com.google.android.material.card.MaterialCardView>
+                    android:layout_gravity="top|start"
+                    android:layout_marginStart="16dp"
+                    android:layout_marginTop="10dp"
+                    android:gravity="start"
+                    android:orientation="vertical">
 
                     <TextView
                         android:id="@+id/tvActiveModelName"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
                         android:text="Vyom"
                         android:textColor="@color/vyom_text"
-                        android:textSize="22sp"
+                        android:textSize="17sp"
                         android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/tvActiveModelTagline"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginTop="1dp"
+                        android:maxWidth="180dp"
                         android:text="Warm daily AI companion"
                         android:textColor="@color/vyom_text_muted"
-                        android:textSize="12sp" />
+                        android:textSize="11sp" />
                 </LinearLayout>
 
-                <!-- Lower Half ONLY: Gently faded chat conversation so upper AI stage is ALWAYS clear -->
-                <FrameLayout
+                <!-- Lower Half ONLY: Chat bubbles fade themselves cleanly upward (zero dark scrim line!) -->
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvChat"
                     android:layout_width="match_parent"
                     android:layout_height="220dp"
-                    android:layout_gravity="bottom">
-
-                    <androidx.recyclerview.widget.RecyclerView
-                        android:id="@+id/rvChat"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:alpha="0.88"
-                        android:clipToPadding="false"
-                        android:fadingEdgeLength="72dp"
-                        android:paddingHorizontal="14dp"
-                        android:paddingTop="54dp"
-                        android:paddingBottom="6dp"
-                        android:requiresFadingEdge="vertical" />
-
-                    <!-- Smooth vertical fade mask erasing chat above half-screen -->
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="110dp"
-                        android:layout_gravity="top"
-                        android:background="@drawable/bg_chat_fade_top"
-                        android:clickable="false"
-                        android:focusable="false" />
-                </FrameLayout>
+                    android:layout_gravity="bottom"
+                    android:background="@android:color/transparent"
+                    android:clipToPadding="false"
+                    android:overScrollMode="never"
+                    android:paddingHorizontal="14dp"
+                    android:paddingTop="32dp"
+                    android:paddingBottom="6dp" />
             </FrameLayout>
 
             <!-- Quick command chips removed per user request for a clean Home screen -->
