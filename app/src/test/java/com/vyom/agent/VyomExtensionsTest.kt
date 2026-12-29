@@ -113,4 +113,16 @@ class VyomExtensionsTest {
         val realAlarm = LocalCommandParser.parse("subah 9 baje alarm lagao").action
         assertTrue(realAlarm is AgentAction.SetAlarm)
     }
+
+    @Test
+    fun personaVoiceAndPowerConfigAreSubtleAndDistinct() {
+        val personas = com.vyom.agent.model.VyomPersona.entries
+        assertEquals(5, personas.size)
+        assertEquals(5, personas.map { it.powerTitle }.distinct().size)
+        // Subtle natural voice tuning only (no extreme robotic pitch/speed shifts)
+        personas.forEach { p ->
+            assertTrue("${p.name} pitch out of subtle range", p.ttsPitch in 0.92f..1.08f)
+            assertTrue("${p.name} rate out of subtle range", p.ttsRate in 0.92f..1.08f)
+        }
+    }
 }

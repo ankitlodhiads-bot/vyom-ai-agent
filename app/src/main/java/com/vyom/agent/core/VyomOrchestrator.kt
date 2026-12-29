@@ -64,15 +64,21 @@ class VyomOrchestrator(
         val historyWithCurrent = VyomConversationMemory.buildHistoryWithCurrent(text)
         val persona = prefs.selectedPersona
 
+        // Power: Vyom Swift runs known local phone commands instantly without waiting on Gemini
+        val localDirect = if (persona == com.vyom.agent.model.VyomPersona.SWIFT) {
+            LocalCommandParser.parseMulti(text, prefs.languageMode)
+                .takeIf { list -> list.isNotEmpty() && list.none { it.action is AgentAction.Unknown } }
+        } else null
+
         // Hybrid AI Brain: pass rolling multi-turn conversation history + active persona style to Gemini
-        val commands: List<ParsedCommand> = if (prefs.geminiApiKey.isNotBlank()) {
+        val commands: List<ParsedCommand> = localDirect ?: if (prefs.geminiApiKey.isNotBlank()) {
             gemini.interpretMulti(
                 userText = text,
                 rawApiKey = prefs.geminiApiKey,
                 model = prefs.geminiModel,
                 preferredMode = prefs.languageMode,
                 history = historyWithCurrent,
-                personaPrompt = persona.promptStyle
+                personaPrompt = "${persona.powerTitle}: ${persona.promptStyle}"
             )?.takeIf { it.isNotEmpty() }
                 ?: LocalCommandParser.parseMulti(text, prefs.languageMode)
         } else {
@@ -81,7 +87,8 @@ class VyomOrchestrator(
 
         if (commands.size == 1) {
             val cmd = commands.first()
-            val result = execute(cmd, onCallConfirmNeeded)
+            val rawResult = execute(cmd, onCallConfirmNeeded)
+            val result = applyPersonaPostProcess(persona, cmd.action, rawResult)
             VyomConversationMemory.recordExchange(text, result.reply)
             db.logCommand(text, result.reply, result.language.name, result.engine, result.success)
             if (result.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
@@ -93,7 +100,18 @@ class VyomOrchestrator(
             return result
         }
 
-        // Execute multi-task sequence with smart pause when launching an app before scrolling/tapping
+        // Execute multi-task sequence with persona-tuned timing (Cyber & Swift are extra snappy!)
+        val uiDelayMs = when (persona) {
+            com.vyom.agent.model.VyomPersona.CYBER -> 850L
+            com.vyom.agent.model.VyomPersona.SWIFT -> 750L
+            else -> 1100L
+        }
+        val stepDelayMs = when (persona) {
+            com.vyom.agent.model.VyomPersona.CYBER -> 150L
+            com.vyom.agent.model.VyomPersona.SWIFT -> 120L
+            else -> 250L
+        }
+
         val results = mutableListOf<ExecutionResult>()
         var plannerChanged = false
         var launchedExternal = false
@@ -104,9 +122,9 @@ class VyomOrchestrator(
                 val prevLaunchedUi = launchesExternalUi(prev)
                 val curNeedsUi = cmd.action is AgentAction.Scroll || cmd.action is AgentAction.TapText || cmd.action is AgentAction.TypeText
                 if (prevLaunchedUi && curNeedsUi) {
-                    kotlinx.coroutines.delay(1100L)
+                    kotlinx.coroutines.delay(uiDelayMs)
                 } else {
-                    kotlinx.coroutines.delay(250L)
+                    kotlinx.coroutines.delay(stepDelayMs)
                 }
             }
             val r = execute(cmd, onCallConfirmNeeded)
@@ -130,10 +148,15 @@ class VyomOrchestrator(
         val allOk = results.all { it.success }
         val firstHint = results.firstNotNullOfOrNull { it.needsPermissionHint }
         val primary = results.first()
+        val multiBadge = if (persona == com.vyom.agent.model.VyomPersona.CYBER) {
+            "CYBER ×${results.size}"
+        } else {
+            "MULTI (${results.size})"
+        }
         val combined = ExecutionResult(
             success = allOk,
             reply = combinedReply,
-            actionBadge = "MULTI (${results.size})",
+            actionBadge = multiBadge,
             language = primary.language,
             engine = primary.engine,
             needsPermissionHint = firstHint
@@ -141,6 +164,49 @@ class VyomOrchestrator(
         VyomConversationMemory.recordExchange(text, combined.reply)
         db.logCommand(text, combined.reply, combined.language.name, combined.engine, combined.success)
         return combined
+    }
+
+    private fun applyPersonaPostProcess(
+        persona: com.vyom.agent.model.VyomPersona,
+        action: AgentAction,
+        result: ExecutionResult
+    ): ExecutionResult {
+        return when (persona) {
+            com.vyom.agent.model.VyomPersona.SWIFT -> {
+                // Keep replies ultra-crisp (single short line) for instant hands-free speed
+                val shortReply = if (result.reply.length > 150 && action !is AgentAction.ListHabits && action !is AgentAction.ListTasks) {
+                    val firstSentence = result.reply.split(Regex("(?<=[.!?।])\\s+")).firstOrNull()?.trim().orEmpty()
+                    if (firstSentence.isNotBlank()) firstSentence.take(150) else result.reply.take(150)
+                } else result.reply
+                result.copy(
+                    reply = shortReply,
+                    needsPermissionHint = if (result.success) null else result.needsPermissionHint
+                )
+            }
+            com.vyom.agent.model.VyomPersona.GURU -> {
+                // Add calm mentor coaching insight on habits & tasks
+                if (result.success && (action is AgentAction.AddHabit || action is AgentAction.CompleteHabit || action is AgentAction.ListHabits ||
+                        action is AgentAction.AddTask || action is AgentAction.CompleteTask || action is AgentAction.ListTasks)
+                ) {
+                    val pendingTasks = db.getTasks().count { !it.isDone }
+                    val doneHabits = db.getHabits().count { it.completedToday }
+                    val totalHabits = db.getHabits().size
+                    val tip = LanguageDetector.pick(
+                        result.language,
+                        "Coach tip: $doneHabits/$totalHabits habits done today • $pendingTasks task(s) left. Small steady steps win.",
+                        "गुरु टिप: आज $doneHabits/$totalHabits हैबिट पूरी हुईं • $pendingTasks टास्क बाकी। शांत मन से एक कदम आगे बढ़ो।",
+                        "Guru tip: Aaj $doneHabits/$totalHabits habits done • $pendingTasks task baaki. Consistency hi asli power hai."
+                    )
+                    result.copy(reply = "${result.reply}\n$tip")
+                } else result
+            }
+            com.vyom.agent.model.VyomPersona.CYBER -> {
+                if (result.success && action is AgentAction.ChangeSetting) {
+                    result.copy(actionBadge = "CYBER • ${result.actionBadge}")
+                } else result
+            }
+            else -> result
+        }
     }
 
     private fun launchesExternalUi(action: AgentAction): Boolean =
@@ -501,8 +567,19 @@ class VyomOrchestrator(
             }
 
             is AgentAction.Research -> {
+                val activePersona = prefs.selectedPersona
+                val isPro = activePersona == com.vyom.agent.model.VyomPersona.EXTRAORDINARY
+                val isSwift = activePersona == com.vyom.agent.model.VyomPersona.SWIFT
                 val geminiAns = if (prefs.geminiApiKey.isNotBlank()) {
-                    gemini.research(a.query, prefs.geminiApiKey, l, prefs.geminiModel)
+                    gemini.research(
+                        query = a.query,
+                        rawApiKey = prefs.geminiApiKey,
+                        lang = l,
+                        model = prefs.geminiModel,
+                        detailed = isPro,
+                        shortOnly = isSwift,
+                        personaHint = activePersona.promptStyle
+                    )
                 } else null
 
                 val ddg = if (geminiAns.isNullOrBlank()) liveInfo.fetchDuckDuckGoSummary(a.query) else null
@@ -518,10 +595,11 @@ class VyomOrchestrator(
                     !wiki.isNullOrBlank() -> "Wikipedia"
                     else -> eng
                 }
+                val badge = if (isPro) "PRO SEARCH" else "SEARCH"
 
                 if (!finalAnswer.isNullOrBlank()) {
                     if (a.openBrowserToo) productivity.browse(a.query, youtube = false)
-                    ExecutionResult(true, finalAnswer, "SEARCH", l, usedEngine)
+                    ExecutionResult(true, finalAnswer, badge, l, usedEngine)
                 } else {
                     productivity.browse(a.query, youtube = false)
                     val errNote = if (prefs.geminiApiKey.isNotBlank() && !gemini.lastError.isNullOrBlank()) {
@@ -535,7 +613,7 @@ class VyomOrchestrator(
                             "\"${a.query}\" के लिए Google Search खोल रहा हूँ।$errNote",
                             "\"${a.query}\" ke liye Google Search khol raha hoon.$errNote"
                         ),
-                        "SEARCH",
+                        badge,
                         l,
                         eng
                     )

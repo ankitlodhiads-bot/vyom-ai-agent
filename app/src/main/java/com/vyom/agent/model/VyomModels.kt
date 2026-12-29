@@ -129,49 +129,67 @@ enum class VyomPersona(
     val displayName: String,
     val shortName: String,
     val tagline: String,
+    val powerTitle: String,
+    val powerDesc: String,
     val ttsPitch: Float,
     val ttsRate: Float,
+    val ttsMaxChars: Int,
     val promptStyle: String
 ) {
     VYOM(
         displayName = "Vyom",
         shortName = "Vyom",
         tagline = "Warm daily AI companion",
-        ttsPitch = 1.02f,
-        ttsRate = 1.0f,
-        promptStyle = "Be crisp, warm, friendly, balanced, and helpful."
+        powerTitle = "Smart Routine",
+        powerDesc = "Balanced daily assistant & context memory",
+        ttsPitch = 1.00f,
+        ttsRate = 1.00f,
+        ttsMaxChars = 420,
+        promptStyle = "Be crisp, warm, friendly, balanced, and helpful for everyday tasks."
     ),
     EXTRAORDINARY(
         displayName = "Vyom Extraordinary",
         shortName = "Extraordinary",
-        tagline = "Deep cosmic reasoning & pro answers",
+        tagline = "Deep reasoning & research pro",
+        powerTitle = "Deep Research",
+        powerDesc = "In-depth web answers & pro reasoning",
         ttsPitch = 0.96f,
-        ttsRate = 0.96f,
-        promptStyle = "Think deeply and give thorough, well-structured, insightful answers with smart suggestions."
+        ttsRate = 0.97f,
+        ttsMaxChars = 650,
+        promptStyle = "Think deeply and give thorough, well-structured, insightful answers with smart suggestions and key details."
     ),
     CYBER(
         displayName = "Vyom Cyber",
         shortName = "Cyber",
-        tagline = "Tech-savvy & high-speed power mode",
-        ttsPitch = 1.04f,
-        ttsRate = 1.08f,
-        promptStyle = "Be sharp, futuristic, tech-savvy, and direct with actionable steps."
+        tagline = "Tech & automation power mode",
+        powerTitle = "Turbo Automation",
+        powerDesc = "Fast multi-task chaining & tech control",
+        ttsPitch = 1.02f,
+        ttsRate = 1.05f,
+        ttsMaxChars = 420,
+        promptStyle = "Be sharp, tech-savvy, and direct. Prefer chaining multiple phone actions when helpful and give concise actionable steps."
     ),
     SWIFT(
         displayName = "Vyom Swift",
         shortName = "Swift",
-        tagline = "Cheerful ultra-fast voice replies",
-        ttsPitch = 1.1f,
-        ttsRate = 1.12f,
-        promptStyle = "Be upbeat and ultra-concise (1 short sentence max) for instant hands-free speed."
+        tagline = "Ultra-fast hands-free speed",
+        powerTitle = "Instant Mode",
+        powerDesc = "Offline-first speed & 1-line replies",
+        ttsPitch = 1.04f,
+        ttsRate = 1.07f,
+        ttsMaxChars = 160,
+        promptStyle = "Be super quick and minimal — 1 short sentence max, zero fluff, instant hands-free clarity."
     ),
     GURU(
         displayName = "Vyom Guru",
         shortName = "Guru",
         tagline = "Calm Hindi/Hinglish mentor",
-        ttsPitch = 0.92f,
-        ttsRate = 0.92f,
-        promptStyle = "Speak like a wise, calm, encouraging mentor focused on habits, discipline, clarity, and peace."
+        powerTitle = "Habit Coach",
+        powerDesc = "Streak insights & mindful guidance",
+        ttsPitch = 0.94f,
+        ttsRate = 0.95f,
+        ttsMaxChars = 460,
+        promptStyle = "Speak like a warm, calm, encouraging mentor focused on habits, discipline, clarity, and daily balance."
     )
 }
 

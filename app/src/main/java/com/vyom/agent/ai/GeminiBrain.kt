@@ -259,7 +259,10 @@ class GeminiBrain {
         query: String,
         rawApiKey: String,
         lang: DetectedLanguage,
-        model: String = DEFAULT_MODEL
+        model: String = DEFAULT_MODEL,
+        detailed: Boolean = false,
+        shortOnly: Boolean = false,
+        personaHint: String = ""
     ): String? = withContext(Dispatchers.IO) {
         val apiKey = sanitizeKey(rawApiKey)
         if (apiKey.isBlank()) return@withContext null
@@ -268,8 +271,14 @@ class GeminiBrain {
             DetectedLanguage.HINGLISH -> "friendly Hinglish (Roman script)"
             DetectedLanguage.ENGLISH -> "clear, concise English"
         }
+        val lengthInstruction = when {
+            shortOnly -> "Keep it to 1 ultra-short direct sentence."
+            detailed -> "Give a rich, well-structured 4-6 sentence answer with key facts, context, and one smart takeaway."
+            else -> "Keep it to 2-4 concise plain sentences."
+        }
+        val styleLine = if (personaHint.isNotBlank()) "Style: $personaHint " else ""
         val prompt = "Answer this query accurately in $langLabel as a spoken voice assistant. " +
-            "Keep it to 2-4 concise plain sentences with NO markdown stars or hashtags:\n\n$query"
+            "$styleLine$lengthInstruction Use NO markdown stars or hashtags:\n\n$query"
 
         val candidates = candidateModels(apiKey, model)
 

@@ -246,6 +246,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.cardHeaderAvatar.strokeColor = accentColor
         binding.tvActiveModelName.text = persona.displayName
         binding.tvActiveModelTagline.text = persona.tagline
+        binding.tvActiveModelPower.text = "⚡ ${persona.powerTitle}"
+        binding.tvActiveModelPower.setTextColor(accentColor)
 
         binding.ambientGlowView.setBackgroundResource(personaGlowRes(persona))
         val tint = ColorStateList.valueOf(accentColor)
@@ -1132,7 +1134,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .replace(Regex("[*#`_]+"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
-        val short = if (cleanForSpeech.length > 450) cleanForSpeech.take(450) else cleanForSpeech
+        val maxLen = persona.ttsMaxChars
+        val short = if (cleanForSpeech.length > maxLen) cleanForSpeech.take(maxLen) else cleanForSpeech
         val utteranceId = "vyom_tts_${System.currentTimeMillis()}"
         tts?.speak(short, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }

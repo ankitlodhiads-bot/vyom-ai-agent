@@ -195,10 +195,23 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="1dp"
-                        android:maxWidth="180dp"
+                        android:maxWidth="190dp"
                         android:text="Warm daily AI companion"
                         android:textColor="@color/vyom_text_muted"
                         android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/tvActiveModelPower"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="5dp"
+                        android:background="@drawable/bg_widget_chip"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="3dp"
+                        android:text="⚡ Smart Routine"
+                        android:textColor="@color/vyom_accent"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <!-- Lower Half ONLY: Chat bubbles fade themselves cleanly upward (zero dark scrim line!) -->

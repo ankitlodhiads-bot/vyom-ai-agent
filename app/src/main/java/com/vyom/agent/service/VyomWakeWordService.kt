@@ -348,7 +348,8 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
         tts?.setPitch(persona.ttsPitch)
         tts?.setSpeechRate(persona.ttsRate)
         val clean = text.replace(Regex("[*#`_]+"), "").replace(Regex("\\s+"), " ").trim()
-        val short = if (clean.length > 360) clean.take(360) else clean
+        val maxLen = persona.ttsMaxChars
+        val short = if (clean.length > maxLen) clean.take(maxLen) else clean
         tts?.speak(short, TextToSpeech.QUEUE_FLUSH, null, "vyom_wake_${System.currentTimeMillis()}")
     }
 
