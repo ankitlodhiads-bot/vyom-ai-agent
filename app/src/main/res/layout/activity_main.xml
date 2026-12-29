@@ -342,6 +342,58 @@
                         android:textColorHint="@color/vyom_text_muted"
                         android:textSize="13sp" />
 
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/etGeminiModel"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_weight="1"
+                            android:background="@color/vyom_bg"
+                            android:hint="gemini-2.5-flash"
+                            android:inputType="text"
+                            android:paddingHorizontal="12dp"
+                            android:textColor="@color/vyom_text"
+                            android:textColorHint="@color/vyom_text_muted"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTestGemini"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="8dp"
+                            android:text="Test Key"
+                            android:textAllCaps="false" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvGeminiStatus"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Tap Test Key to verify your Gemini API key &amp; model."
+                        android:textColor="@color/vyom_text_muted"
+                        android:textSize="11sp" />
+
+                    <EditText
+                        android:id="@+id/etDefaultCity"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@color/vyom_bg"
+                        android:hint="Default City for weather (optional, e.g. Delhi)"
+                        android:inputType="textCapWords"
+                        android:paddingHorizontal="12dp"
+                        android:textColor="@color/vyom_text"
+                        android:textColorHint="@color/vyom_text_muted"
+                        android:textSize="12sp" />
+
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"

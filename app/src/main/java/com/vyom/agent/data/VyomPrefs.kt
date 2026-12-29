@@ -63,4 +63,9 @@ class VyomPrefs(context: Context) {
     var floatingBubbleEnabled: Boolean
         get() = prefs.getBoolean("floating_bubble_enabled", true)
         set(value) = prefs.edit().putBoolean("floating_bubble_enabled", value).apply()
+
+    // Optional default city for weather (leave blank to auto-detect via IP location)
+    var defaultCity: String
+        get() = prefs.getString("default_city", "") ?: ""
+        set(value) = prefs.edit().putString("default_city", value.trim()).apply()
 }

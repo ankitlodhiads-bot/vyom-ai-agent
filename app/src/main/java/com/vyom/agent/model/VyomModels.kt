@@ -98,7 +98,12 @@ sealed class AgentAction {
 
     data class OpenMap(val query: String, val navigate: Boolean = false) : AgentAction()
     data class BrowseUrl(val urlOrQuery: String, val youtube: Boolean = false) : AgentAction()
-    data class Research(val query: String) : AgentAction()
+    data class Research(val query: String, val openBrowserToo: Boolean = false) : AgentAction()
+
+    data class GetWeather(val city: String? = null, val tomorrow: Boolean = false) : AgentAction()
+    data class GetNews(val topic: String? = null) : AgentAction()
+    data object GetDateTime : AgentAction()
+    data class Calculate(val expression: String) : AgentAction()
 
     data class Chat(val reply: String) : AgentAction()
     data class Unknown(val rawText: String) : AgentAction()

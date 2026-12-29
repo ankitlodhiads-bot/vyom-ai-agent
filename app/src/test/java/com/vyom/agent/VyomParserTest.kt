@@ -186,4 +186,41 @@ class VyomParserTest {
         assertEquals(1, singleTask.size)
         assertTrue(singleTask[0].action is AgentAction.AddTask)
     }
+
+    @Test
+    fun parsesWeatherNewsTimeMathAndGoogleSearchRead() {
+        val w1 = LocalCommandParser.parse("aaj ka mausam kaisa hai batao").action as AgentAction.GetWeather
+        assertEquals(null, w1.city)
+        assertEquals(false, w1.tomorrow)
+
+        val w2 = LocalCommandParser.parse("today's weather").action as AgentAction.GetWeather
+        assertEquals(null, w2.city)
+
+        val w3 = LocalCommandParser.parse("Delhi ka mausam batao").action as AgentAction.GetWeather
+        assertEquals("delhi", w3.city)
+
+        val w4 = LocalCommandParser.parse("kal barish hogi kya").action as AgentAction.GetWeather
+        assertEquals(true, w4.tomorrow)
+
+        val w5 = LocalCommandParser.parse("आज का मौसम कैसा है").action as AgentAction.GetWeather
+        assertEquals(null, w5.city)
+
+        val n1 = LocalCommandParser.parse("aaj ki news batao").action as AgentAction.GetNews
+        assertEquals(null, n1.topic)
+
+        val n2 = LocalCommandParser.parse("cricket news").action as AgentAction.GetNews
+        assertEquals("cricket", n2.topic)
+
+        val t1 = LocalCommandParser.parse("abhi kitne baje hain").action
+        assertEquals(AgentAction.GetDateTime, t1)
+
+        val c1 = LocalCommandParser.parse("15% of 2000").action as AgentAction.Calculate
+        assertTrue(c1.expression.contains("15%"))
+
+        val gs1 = LocalCommandParser.parse("google search gold rate today").action as AgentAction.Research
+        assertEquals("gold rate today", gs1.query)
+
+        val gs2 = LocalCommandParser.parseMulti("open google and search IPL score")[0].action as AgentAction.Research
+        assertEquals("ipl score", gs2.query)
+    }
 }

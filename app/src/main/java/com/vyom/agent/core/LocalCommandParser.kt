@@ -78,6 +78,25 @@ object LocalCommandParser {
                         }
                     }
                 }
+                if (next.action is AgentAction.Research) {
+                    when {
+                        app in setOf("youtube", "yt", "यूट्यूब") -> {
+                            result.add(next.copy(action = AgentAction.BrowseUrl(next.action.query, youtube = true)))
+                            i += 2
+                            continue
+                        }
+                        app in setOf("maps", "google maps", "map", "मैप") -> {
+                            result.add(next.copy(action = AgentAction.OpenMap(next.action.query, navigate = false)))
+                            i += 2
+                            continue
+                        }
+                        app in setOf("google", "chrome", "browser", "क्रोम", "गूगल") -> {
+                            result.add(next)
+                            i += 2
+                            continue
+                        }
+                    }
+                }
             }
             result.add(cur)
             i++
@@ -139,19 +158,106 @@ object LocalCommandParser {
         // 9. Phone Settings (Wi-Fi, Bluetooth, Torch, Brightness, Volume, DND, Dark Mode, etc.)
         parseSetting(lower)?.let { return ParsedCommand(it, lang) }
 
-        // 10. Maps & Navigation
+        // 10. Live Weather, News, Date/Time & Calculator (EN / HI / Hinglish)
+        parseWeather(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+        parseNews(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+        parseDateTime(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+        parseCalculator(cleaned, lower)?.let { return ParsedCommand(it, lang) }
+
+        // 11. Maps & Navigation
         parseMap(cleaned, lower)?.let { return ParsedCommand(it, lang) }
 
-        // 11. Research / Q&A
+        // 12. Research / Q&A (searches & reads answer aloud!)
         parseResearch(cleaned, lower)?.let { return ParsedCommand(it, lang) }
 
-        // 12. Browse / Search / YouTube
+        // 13. Browse / Search / YouTube
         parseBrowse(cleaned, lower)?.let { return ParsedCommand(it, lang) }
 
-        // 13. Open App (last so specific phrases match first)
+        // 14. Open App (last so specific phrases match first)
         parseOpenApp(cleaned, lower)?.let { return ParsedCommand(it, lang) }
 
         return ParsedCommand(AgentAction.Unknown(cleaned), lang)
+    }
+
+    private fun parseWeather(original: String, lower: String): AgentAction? {
+        val hasWeatherCue = lower.contains("weather") || lower.contains("mausam") || lower.contains("mosam") ||
+            lower.contains("temperature") || lower.contains("temp ") || lower.contains("forecast") ||
+            lower.contains("barish") || lower.contains("baarish") || lower.contains("rain") ||
+            original.contains("मौसम") || original.contains("तापमान") || original.contains("बारिश")
+
+        if (!hasWeatherCue) return null
+
+        val tomorrow = lower.contains("tomorrow") || lower.contains("kal") || original.contains("कल")
+
+        // Try extracting city name (EN/HI/Hinglish)
+        var city: String? = null
+        Regex("(?:weather|forecast|temperature|temp|rain)\\s+(?:in|of|for|at)\\s+([a-zA-Z ]+?)(?:\\s+(?:today|tomorrow))?$").find(lower)?.let {
+            city = it.groupValues[1].trim()
+        }
+        if (city == null) {
+            Regex("^([a-zA-Z ]+?)\\s+(?:ka|ki|ke)\\s+(?:mausam|mosam|weather|temperature)").find(lower)?.let {
+                val c = it.groupValues[1]
+                    .replace(Regex("\\b(aaj|kal|today|tomorrow|mujhe|batao|abhi|tell|me)\\b"), "")
+                    .trim()
+                if (c.isNotBlank()) city = c
+            }
+        }
+        if (city == null) {
+            Regex("^(.+?)\\s+का\\s+(?:मौसम|तापमान)").find(original)?.let {
+                val c = it.groupValues[1].replace(Regex("(आज|कल|मुझे|अभी)"), "").trim()
+                if (c.isNotBlank()) city = c
+            }
+        }
+        // Reject filler words that aren't city names
+        if (city?.lowercase() in setOf("aaj", "kal", "today", "tomorrow", "abhi", "bahar", "outside", "here", "yahan", "आज", "कल")) {
+            city = null
+        }
+
+        return AgentAction.GetWeather(city = city, tomorrow = tomorrow)
+    }
+
+    private fun parseNews(original: String, lower: String): AgentAction? {
+        val hasNewsCue = lower.contains("news") || lower.contains("headline") || lower.contains("khabar") ||
+            lower.contains("khabrein") || lower.contains("samachar") ||
+            original.contains("खबर") || original.contains("खबरें") || original.contains("समाचार") || original.contains("न्यूज़") || original.contains("न्यूज")
+        if (!hasNewsCue) return null
+
+        val topic = original
+            .replace(Regex("\\b(tell|me|show|read|latest|today|todays|today's|breaking|top|give|aaj|ki|ke|ka|batao|sunao|padho|dikhao|news|headlines|headline|khabar|khabrein|samachar|about|on|for)\\b", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(आज|की|के|का|ताज़ा|ताजा|मुख्य|खबर|खबरें|समाचार|न्यूज़|न्यूज|बताओ|सुनाओ|दिखाओ|पढ़ो)"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .takeIf { it.length >= 2 }
+
+        return AgentAction.GetNews(topic = topic)
+    }
+
+    private fun parseDateTime(original: String, lower: String): AgentAction? {
+        val asksTime = lower in setOf("time", "what time is it", "what's the time", "whats the time", "current time", "tell me the time") ||
+            lower.contains("kitne baje") || lower.contains("time kya hua") || lower.contains("kya time") ||
+            original.contains("कितने बजे") || original.contains("टाइम क्या") || original.contains("समय क्या")
+        val asksDate = lower in setOf("date", "today's date", "todays date", "what is the date", "what day is it", "what day is today") ||
+            lower.contains("aaj ki date") || lower.contains("kya tarikh") || lower.contains("aaj kya tarikh") ||
+            lower.contains("kaunsa din") || lower.contains("aaj kaunsa din") ||
+            original.contains("क्या तारीख") || original.contains("कौन सा दिन") || original.contains("आज की तारीख")
+        return if (asksTime || asksDate) AgentAction.GetDateTime else null
+    }
+
+    private fun parseCalculator(original: String, lower: String): AgentAction? {
+        // Explicit math percentage e.g. "15% of 2000", "2000 ka 15%"
+        if (Regex("\\d+\\s*%\\s*of\\s*\\d+").containsMatchIn(lower) ||
+            Regex("\\d+\\s*ka\\s*\\d+\\s*%").containsMatchIn(lower)
+        ) {
+            return AgentAction.Calculate(original)
+        }
+        // Explicit arithmetic expression e.g. "25 + 75", "120 * 5", "25 plus 75 kitna hota hai"
+        val stripped = lower
+            .replace(Regex("\\b(calculate|compute|what is|kitna|hota|hai|batao|equals|solve)\\b"), "")
+            .trim()
+        if (Regex("\\d+\\s*([+\\-*/×÷]|plus|minus|into|multiply|multiplied|divide|divided|jodo|ghatao)\\s*\\d+").containsMatchIn(stripped)) {
+            return AgentAction.Calculate(stripped)
+        }
+        return null
     }
 
     private fun matchesGreeting(lower: String): Boolean {
@@ -665,13 +771,19 @@ object LocalCommandParser {
         Regex("^यूट्यूब\\s+(?:पर|पे|में)\\s+(.+?)\\s+(?:सर्च\\s*करो|खोजो|चलाओ)$").find(original)?.let {
             return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = true)
         }
-        // Web search
-        Regex("^(?:search|google|browse|find online|search karo|google karo|dhundo)\\s+(?:for\\s+|about\\s+)?(.+)$").find(lower)?.let {
+        // Web search & Google Search -> fetch answer and READ ALOUD!
+        Regex("^(?:google\\s+search|search\\s+google\\s+for|search\\s+on\\s+google|search|google|find\\s+online|search\\s+karo|google\\s+karo|dhundo)\\s+(?:for\\s+|about\\s+)?(.+)$").find(lower)?.let {
+            val q = it.groupValues[1]
+                .replace(Regex("\\s+(?:and\\s+(?:read|tell|explain)(?:\\s+it|\\s+me)?|aur\\s+(?:padh|pad|batao)(?:\\s+ke\\s+batao)?|karke\\s+batao)$"), "")
+                .trim()
+            if (q.isNotBlank()) return AgentAction.Research(q, openBrowserToo = false)
+        }
+        Regex("^(.+?)\\s+(?:google\\s+par\\s+search\\s+karo|google\\s+pe\\s+search\\s+karo|google\\s+karo|search\\s+karo|search\\s+karke\\s+batao|सर्च\\s*करो|गूगल\\s*सर्च\\s*करो)$").find(original)?.let {
+            return AgentAction.Research(it.groupValues[1].trim(), openBrowserToo = false)
+        }
+        Regex("^browse\\s+(?:for\\s+)?(.+)$").find(lower)?.let {
             val q = it.groupValues[1].trim()
             if (q.isNotBlank()) return AgentAction.BrowseUrl(q, youtube = false)
-        }
-        Regex("^(.+?)\\s+(?:google\\s+karo|search\\s+karo|ब्राउज़\\s*करो|सर्च\\s*करो)$").find(original)?.let {
-            return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = false)
         }
         return null
     }

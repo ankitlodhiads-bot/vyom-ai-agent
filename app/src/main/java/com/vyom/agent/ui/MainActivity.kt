@@ -184,16 +184,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun setupQuickChips() {
         val samples = listOf(
+            "Aaj ka mausam kaisa hai",
+            "Today's news",
+            "Google search gold rate today",
             "Light on",
             "Open YouTube and search best camera",
-            "Light off aur Wi-Fi band karo",
-            "Scroll down",
+            "Kitne baje hain",
+            "15% of 2000",
             "Rahul ko call karo",
             "मम्मी को कॉल करो",
-            "Add habit Drink water",
-            "Volume 70%",
-            "India Gate ka rasta",
-            "Research Quantum Computing"
+            "Scroll down"
         )
         samples.forEach { sample ->
             val chip = Chip(this).apply {
@@ -560,6 +560,24 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             Toast.makeText(this, "Vyom settings saved", Toast.LENGTH_SHORT).show()
         }
 
+        binding.etGeminiModel.setText(prefs.geminiModel)
+        binding.etDefaultCity.setText(prefs.defaultCity)
+        binding.btnTestGemini.setOnClickListener {
+            saveAllSettings()
+            val key = prefs.geminiApiKey
+            val model = prefs.geminiModel
+            binding.tvGeminiStatus.text = "Testing Gemini API…"
+            binding.tvGeminiStatus.setTextColor(ContextCompat.getColor(this, R.color.vyom_accent))
+            lifecycleScope.launch {
+                val (ok, msg) = orchestrator.testGeminiKey(key, model)
+                binding.tvGeminiStatus.text = if (ok) "✓ $msg" else "✗ $msg"
+                binding.tvGeminiStatus.setTextColor(
+                    ContextCompat.getColor(this@MainActivity, if (ok) R.color.vyom_success else R.color.vyom_error)
+                )
+                refreshEngineBadge()
+            }
+        }
+
         // Wake-word toggle starts/stops foreground service immediately
         binding.switchWakeWord.setOnCheckedChangeListener { _, isChecked ->
             prefs.wakeWordsCsv = binding.etWakeWords.text.toString()
@@ -689,6 +707,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun saveAllSettings() {
         prefs.geminiApiKey = binding.etGeminiKey.text.toString()
+        prefs.geminiModel = binding.etGeminiModel.text.toString()
+        prefs.defaultCity = binding.etDefaultCity.text.toString()
         prefs.languageMode = LanguageMode.entries[binding.spinnerLanguage.selectedItemPosition]
         prefs.speakReplies = binding.switchSpeak.isChecked
         prefs.confirmBeforeCall = binding.switchConfirmCall.isChecked
@@ -785,7 +805,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             DetectedLanguage.HINGLISH, DetectedLanguage.ENGLISH -> Locale("en", "IN")
         }
         tts?.language = locale
-        val short = if (text.length > 260) text.take(260) else text
+        val cleanForSpeech = text
+            .replace(Regex("[*#`_]+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val short = if (cleanForSpeech.length > 450) cleanForSpeech.take(450) else cleanForSpeech
         val utteranceId = "vyom_tts_${System.currentTimeMillis()}"
         tts?.speak(short, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }

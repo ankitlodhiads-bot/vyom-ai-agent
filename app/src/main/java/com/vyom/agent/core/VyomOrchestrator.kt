@@ -24,6 +24,11 @@ class VyomOrchestrator(
     private val settingsController = SettingsController(context)
     private val contactController = ContactCallController(context)
     private val productivity = ProductivityController(context)
+    private val liveInfo = com.vyom.agent.controllers.LiveInfoController()
+
+    suspend fun testGeminiKey(apiKey: String, model: String): Pair<Boolean, String> {
+        return gemini.testApiKey(apiKey, model)
+    }
 
     suspend fun handleCommand(
         rawText: String,
@@ -360,26 +365,61 @@ class VyomOrchestrator(
                 ExecutionResult(ok, "Opening $label for \"${a.urlOrQuery}\"", label.uppercase(), l, eng)
             }
 
+            is AgentAction.GetWeather -> {
+                val (ok, msg) = liveInfo.getWeather(a.city, prefs.defaultCity, a.tomorrow, l)
+                ExecutionResult(ok, msg, "WEATHER", l, if (ok) "Open-Meteo" else eng)
+            }
+
+            is AgentAction.GetNews -> {
+                val (ok, msg) = liveInfo.getNews(a.topic, l)
+                ExecutionResult(ok, msg, "NEWS", l, if (ok) "Google News" else eng)
+            }
+
+            AgentAction.GetDateTime -> {
+                ExecutionResult(true, liveInfo.getDateTime(l), "TIME", l, "Local")
+            }
+
+            is AgentAction.Calculate -> {
+                val (ok, msg) = liveInfo.calculate(a.expression, l)
+                ExecutionResult(ok, msg, "MATH", l, "Local")
+            }
+
             is AgentAction.Research -> {
-                val answer = if (prefs.geminiApiKey.isNotBlank()) {
+                val geminiAns = if (prefs.geminiApiKey.isNotBlank()) {
                     gemini.research(a.query, prefs.geminiApiKey, l, prefs.geminiModel)
                 } else null
 
-                val wiki = answer ?: productivity.fetchWikipediaSummary(a.query, l == DetectedLanguage.HINDI)
-                if (!wiki.isNullOrBlank()) {
-                    val usedEngine = if (answer != null) "Gemini" else "Wikipedia"
-                    ExecutionResult(true, wiki, "RESEARCH", l, usedEngine)
+                val ddg = if (geminiAns.isNullOrBlank()) liveInfo.fetchDuckDuckGoSummary(a.query) else null
+                val wiki = if (geminiAns.isNullOrBlank() && ddg.isNullOrBlank()) {
+                    productivity.fetchWikipediaSummary(a.query, l == DetectedLanguage.HINDI)
+                        ?: productivity.fetchWikipediaSummary(a.query, false)
+                } else null
+
+                val finalAnswer = geminiAns ?: ddg ?: wiki
+                val usedEngine = when {
+                    !geminiAns.isNullOrBlank() -> gemini.lastUsedModel ?: "Gemini"
+                    !ddg.isNullOrBlank() -> "Web Search"
+                    !wiki.isNullOrBlank() -> "Wikipedia"
+                    else -> eng
+                }
+
+                if (!finalAnswer.isNullOrBlank()) {
+                    if (a.openBrowserToo) productivity.browse(a.query, youtube = false)
+                    ExecutionResult(true, finalAnswer, "SEARCH", l, usedEngine)
                 } else {
                     productivity.browse(a.query, youtube = false)
+                    val errNote = if (prefs.geminiApiKey.isNotBlank() && !gemini.lastError.isNullOrBlank()) {
+                        "\n(Gemini note: ${gemini.lastError})"
+                    } else ""
                     ExecutionResult(
                         true,
                         LanguageDetector.pick(
                             l,
-                            "Searching the web for \"${a.query}\"",
-                            "\"${a.query}\" वेब पर खोज रहा हूँ",
-                            "\"${a.query}\" web par search kar raha hoon"
+                            "Opening Google Search for \"${a.query}\".$errNote",
+                            "\"${a.query}\" के लिए Google Search खोल रहा हूँ।$errNote",
+                            "\"${a.query}\" ke liye Google Search khol raha hoon.$errNote"
                         ),
-                        "RESEARCH",
+                        "SEARCH",
                         l,
                         eng
                     )
@@ -387,18 +427,21 @@ class VyomOrchestrator(
             }
 
             is AgentAction.Unknown -> {
-                // If user has Gemini key, we already tried Gemini; otherwise offer helpful guidance + web option
+                val errHint = if (prefs.geminiApiKey.isNotBlank() && !gemini.lastError.isNullOrBlank()) {
+                    "Gemini API issue: ${gemini.lastError}"
+                } else null
                 ExecutionResult(
                     false,
                     LanguageDetector.pick(
                         l,
-                        "I didn't recognize that command yet. Add a Gemini API key in Settings for full free-form AI understanding, or say things like \"call Rahul\", \"Wi-Fi off\", \"scroll down\", \"add habit walk\", \"research AI\".",
-                        "यह कमांड समझ नहीं आया। पूरी एआई समझ के लिए सेटिंग्स में Gemini API key जोड़ें, या कहें: \"मम्मी को कॉल करो\", \"टॉर्च चालू करो\", \"नीचे स्क्रॉल करो\"।",
-                        "Yeh command abhi samajh nahi aaya. Settings mein Gemini API key daal do free-form AI ke liye, ya bolo: \"Rahul ko call karo\", \"torch jalao\", \"niche scroll karo\", \"add habit running\"."
+                        "I didn't recognize that command yet. Try \"today's weather\", \"google search gold rate\", \"today's news\", \"light on\", or \"open YouTube and search best camera\".",
+                        "यह कमांड समझ नहीं आया। कहें: \"आज का मौसम कैसा है\", \"आज की न्यूज़ बताओ\", \"मम्मी को कॉल करो\", या \"लाइट चालू करो\"।",
+                        "Yeh command abhi samajh nahi aaya. Bolo: \"aaj ka mausam kaisa hai\", \"aaj ki news batao\", \"google search gold rate\", \"light on\", ya \"open YouTube and search best camera\"."
                     ),
                     "HELP",
                     l,
-                    eng
+                    eng,
+                    needsPermissionHint = errHint
                 )
             }
         }
