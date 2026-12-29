@@ -432,7 +432,11 @@ object LocalCommandParser {
         }
 
         // Alarm: "set alarm for 6:30 am", "subah 7 baje alarm lagao", "सुबह 6:30 बजे अलार्म लगाओ"
-        if (lower.contains("alarm") || lower.contains("wake me") || original.contains("अलार्म") || original.contains("जगाना")) {
+        // Guard against past complaints ("9 baje ka alarm set kiya tha lekin baja hi nahi")
+        val isComplaint = lower.contains("baja hi nahi") || lower.contains("nahi baja") || lower.contains("kiya tha") ||
+            lower.contains("didn't ring") || lower.contains("did not ring") || lower.contains("not ringing") ||
+            lower.contains("kyun nahi") || original.contains("नहीं बजा") || original.contains("किया था")
+        if (!isComplaint && (lower.contains("alarm") || lower.contains("wake me") || original.contains("अलार्म") || original.contains("जगाना"))) {
             val time = extractTime(lower)
             if (time != null) {
                 return AgentAction.SetAlarm(time.first, time.second, "Vyom Alarm")

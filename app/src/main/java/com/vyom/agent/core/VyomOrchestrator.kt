@@ -31,16 +31,26 @@ class VyomOrchestrator(
         return gemini.testApiKey(apiKey, model)
     }
 
+    fun clearConversation() {
+        VyomConversationMemory.clear()
+    }
+
     suspend fun handleCommand(
         rawText: String,
         onCallConfirmNeeded: ((target: String, speakerOn: Boolean) -> Unit)? = null
     ): ExecutionResult {
         val text = rawText.trim()
+        val historyWithCurrent = VyomConversationMemory.buildHistoryWithCurrent(text)
 
-        // Hybrid AI Brain: try Gemini multi-tool function calling if API key is set, else local multi-task parser
+        // Hybrid AI Brain: pass rolling multi-turn conversation history to Gemini so follow-ups like "haan/yes" work!
         val commands: List<ParsedCommand> = if (prefs.geminiApiKey.isNotBlank()) {
-            gemini.interpretMulti(text, prefs.geminiApiKey, prefs.geminiModel, prefs.languageMode)
-                ?.takeIf { it.isNotEmpty() }
+            gemini.interpretMulti(
+                userText = text,
+                rawApiKey = prefs.geminiApiKey,
+                model = prefs.geminiModel,
+                preferredMode = prefs.languageMode,
+                history = historyWithCurrent
+            )?.takeIf { it.isNotEmpty() }
                 ?: LocalCommandParser.parseMulti(text, prefs.languageMode)
         } else {
             LocalCommandParser.parseMulti(text, prefs.languageMode)
@@ -49,6 +59,7 @@ class VyomOrchestrator(
         if (commands.size == 1) {
             val cmd = commands.first()
             val result = execute(cmd, onCallConfirmNeeded)
+            VyomConversationMemory.recordExchange(text, result.reply)
             db.logCommand(text, result.reply, result.language.name, result.engine, result.success)
             if (result.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
                 com.vyom.agent.widget.VyomWidgetProvider.refreshAll(context)
@@ -104,6 +115,7 @@ class VyomOrchestrator(
             engine = primary.engine,
             needsPermissionHint = firstHint
         )
+        VyomConversationMemory.recordExchange(text, combined.reply)
         db.logCommand(text, combined.reply, combined.language.name, combined.engine, combined.success)
         return combined
     }

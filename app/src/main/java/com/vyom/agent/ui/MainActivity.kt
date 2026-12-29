@@ -163,6 +163,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.rvChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         binding.rvChat.adapter = chatAdapter
 
+        binding.btnNewChat.setOnClickListener {
+            orchestrator.clearConversation()
+            chatAdapter.clear()
+            showHomeTab()
+            appendMessage(
+                ChatMessage(
+                    isUser = false,
+                    text = "Fresh chat started! Previous context cleared — ab kya karna hai?",
+                    meta = "VYOM • NEW CHAT"
+                )
+            )
+            Toast.makeText(this, "Started new chat", Toast.LENGTH_SHORT).show()
+        }
+
         binding.btnSend.setOnClickListener {
             val text = binding.etCommand.text.toString().trim()
             if (text.isNotEmpty()) {

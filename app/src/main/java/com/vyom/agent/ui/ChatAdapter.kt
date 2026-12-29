@@ -19,6 +19,11 @@ class ChatAdapter : RecyclerView.Adapter<ChatAdapter.Holder>() {
         notifyItemInserted(items.size - 1)
     }
 
+    fun clear() {
+        items.clear()
+        notifyDataSetChanged()
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val binding = ItemChatBinding.inflate(LayoutInflater.from(parent.context), parent, false)
         return Holder(binding)

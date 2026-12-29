@@ -175,14 +175,16 @@ class GeminiBrain {
         userText: String,
         apiKey: String,
         model: String = DEFAULT_MODEL,
-        preferredMode: LanguageMode = LanguageMode.AUTO
-    ): ParsedCommand? = interpretMulti(userText, apiKey, model, preferredMode)?.firstOrNull()
+        preferredMode: LanguageMode = LanguageMode.AUTO,
+        history: List<com.vyom.agent.core.ConversationTurn> = emptyList()
+    ): ParsedCommand? = interpretMulti(userText, apiKey, model, preferredMode, history)?.firstOrNull()
 
     suspend fun interpretMulti(
         userText: String,
         rawApiKey: String,
         model: String = DEFAULT_MODEL,
-        preferredMode: LanguageMode = LanguageMode.AUTO
+        preferredMode: LanguageMode = LanguageMode.AUTO,
+        history: List<com.vyom.agent.core.ConversationTurn> = emptyList()
     ): List<ParsedCommand>? = withContext(Dispatchers.IO) {
         val apiKey = sanitizeKey(rawApiKey)
         if (apiKey.isBlank()) return@withContext null
@@ -193,6 +195,13 @@ class GeminiBrain {
             You are Vyom, a personal AI phone-control agent for an Android user in India.
             You fluently understand English, Hindi (Devanagari), and Hinglish (Romanized Hindi).
             Always mirror the user's language (English, Hindi, or Hinglish) in replies and concise confirmation messages.
+            CRITICAL — MULTI-TURN CONTINUOUS CONVERSATION:
+            You receive the recent conversation history between the user and Vyom. ALWAYS use that context!
+            If Vyom previously asked a confirmation/follow-up question (for example: "Kya main abhi 9 AM ka alarm set karoon?",
+            "Should I call Rahul?", "Want me to search that?") and the user replies "haan", "ha", "yes", "ok", "okay", "kar do",
+            "kardo", "set kar do", "हाँ", "जी", "sure", etc., IMMEDIATELY call the exact tool function for that action!
+            If the user replies "nahi", "no", "cancel", "mat karo", acknowledge politely without calling the tool.
+            If the user adjusts a detail (e.g. "9:30 kar do", "speaker par"), apply the update to the previous request!
             When the user asks for MULTIPLE tasks in one sentence (e.g. "open youtube and search best camera",
             "light on and volume 70%", "torch jalao aur wifi band karo"), emit MULTIPLE function calls in exact order!
             Important routing rules:
@@ -208,14 +217,20 @@ class GeminiBrain {
             If the user just chats casually, reply directly in their language.
         """.trimIndent()
 
+        val contentsArray = JSONArray()
+        val turnsToSend = if (history.isNotEmpty()) history else listOf(com.vyom.agent.core.ConversationTurn("user", userText))
+        for (turn in turnsToSend) {
+            contentsArray.put(JSONObject().apply {
+                put("role", turn.role)
+                put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
+            })
+        }
+
         val payload = JSONObject().apply {
             put("systemInstruction", JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
             })
-            put("contents", JSONArray().put(JSONObject().apply {
-                put("role", "user")
-                put("parts", JSONArray().put(JSONObject().put("text", userText)))
-            }))
+            put("contents", contentsArray)
             put("tools", JSONArray().put(JSONObject().apply {
                 put("functionDeclarations", buildFunctionDeclarations())
             }))

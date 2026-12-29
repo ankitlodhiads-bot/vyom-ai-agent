@@ -1,5 +1,8 @@
 package com.vyom.agent
 
+import com.vyom.agent.core.LocalCommandParser
+import com.vyom.agent.core.VyomConversationMemory
+import com.vyom.agent.model.AgentAction
 import com.vyom.agent.service.WakeWordMatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,5 +42,41 @@ class VyomExtensionsTest {
 
         val miss = WakeWordMatcher.match("Hey Vyom open maps", custom)
         assertFalse(miss.matched)
+    }
+
+    @Test
+    fun retainsMultiTurnConversationAndAlternatesRoles() {
+        VyomConversationMemory.clear()
+        val t0 = 1_000_000L
+
+        VyomConversationMemory.recordExchange(
+            "tumne mera 9 baje ka alarm set kiya tha lekin wo baja hi nahi",
+            "Shayad AM ka PM ho gaya hoga. Kya main abhi 9 AM ka alarm set karoon?",
+            nowMs = t0
+        )
+
+        val history = VyomConversationMemory.buildHistoryWithCurrent("haan", nowMs = t0 + 5_000L)
+        assertEquals(3, history.size)
+        assertEquals("user", history[0].role)
+        assertEquals("model", history[1].role)
+        assertEquals("user", history[2].role)
+        assertEquals("haan", history[2].text)
+
+        // Expires after > 45 minutes of inactivity
+        val stale = VyomConversationMemory.buildHistoryWithCurrent("light on", nowMs = t0 + 50 * 60_000L)
+        assertEquals(1, stale.size)
+        assertEquals("light on", stale[0].text)
+
+        VyomConversationMemory.clear()
+        assertEquals(0, VyomConversationMemory.size())
+    }
+
+    @Test
+    fun doesNotAccidentallySetAlarmOnPastComplaint() {
+        val complaint = LocalCommandParser.parse("tumne mera 9 baje ka alarm set kiya tha lekin wo baja hi nahi").action
+        assertFalse(complaint is AgentAction.SetAlarm)
+
+        val realAlarm = LocalCommandParser.parse("subah 9 baje alarm lagao").action
+        assertTrue(realAlarm is AgentAction.SetAlarm)
     }
 }
