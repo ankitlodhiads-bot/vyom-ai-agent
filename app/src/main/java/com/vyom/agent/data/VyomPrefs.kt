@@ -82,6 +82,11 @@ class VyomPrefs(context: Context) {
         }
         set(value) = prefs.edit().putString("selected_persona", value.name).apply()
 
+    // Continuous hands-free Live Conversation mode (auto re-opens mic after Vyom speaks)
+    var liveAutoListen: Boolean
+        get() = prefs.getBoolean("live_auto_listen", true)
+        set(value) = prefs.edit().putBoolean("live_auto_listen", value).apply()
+
     // Duplicate alarm guard (tracks "HH:mm" alarms already handed to Android Clock)
     fun hasScheduledAlarm(hour: Int, minute: Int): Boolean {
         val key = String.format("%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))

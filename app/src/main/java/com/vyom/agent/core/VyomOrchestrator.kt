@@ -621,23 +621,77 @@ class VyomOrchestrator(
             }
 
             is AgentAction.Unknown -> {
-                val errHint = if (prefs.geminiApiKey.isNotBlank() && !gemini.lastError.isNullOrBlank()) {
-                    "Gemini API issue: ${gemini.lastError}"
-                } else null
-                ExecutionResult(
-                    false,
-                    LanguageDetector.pick(
+                val chatFallback = offlineJarvisReply(a.rawText, l, prefs.selectedPersona.displayName)
+                if (chatFallback != null) {
+                    ExecutionResult(true, chatFallback, "JARVIS", l, "Local")
+                } else {
+                    val errHint = if (prefs.geminiApiKey.isNotBlank() && !gemini.lastError.isNullOrBlank()) {
+                        "Gemini API issue: ${gemini.lastError}"
+                    } else null
+                    ExecutionResult(
+                        false,
+                        LanguageDetector.pick(
+                            l,
+                            "I'm ready to talk about anything — add your Gemini API key in Settings for full Jarvis conversations, or ask for weather, news, calls, alarms, or apps.",
+                            "मैं किसी भी विषय पर बात कर सकता हूँ — फुल जार्विस मोड के लिए Settings में Gemini API key जोड़ें, या मौसम, न्यूज़, कॉल, अलार्म या ऐप पूछें।",
+                            "Main kuch bhi baat kar sakta hoon — full Jarvis / OpenAI chat ke liye Settings mein Gemini API key add karo, ya abhi mausam, news, calls, alarm, ya apps bolo."
+                        ),
+                        "CHAT",
                         l,
-                        "I didn't recognize that command yet. Try \"today's weather\", \"google search gold rate\", \"today's news\", \"light on\", or \"open YouTube and search best camera\".",
-                        "यह कमांड समझ नहीं आया। कहें: \"आज का मौसम कैसा है\", \"आज की न्यूज़ बताओ\", \"मम्मी को कॉल करो\", या \"लाइट चालू करो\"।",
-                        "Yeh command abhi samajh nahi aaya. Bolo: \"aaj ka mausam kaisa hai\", \"aaj ki news batao\", \"google search gold rate\", \"light on\", ya \"open YouTube and search best camera\"."
-                    ),
-                    "HELP",
-                    l,
-                    eng,
-                    needsPermissionHint = errHint
-                )
+                        eng,
+                        needsPermissionHint = errHint
+                    )
+                }
             }
+        }
+    }
+
+    private fun offlineJarvisReply(raw: String, lang: DetectedLanguage, name: String): String? {
+        val low = raw.lowercase().trim()
+        return when {
+            Regex("\\b(hello|hi|hey|namaste|namaskar|hlo|hallo)\\b").containsMatchIn(low) || low.contains("नमस्ते") || low.contains("हेलो") ->
+                LanguageDetector.pick(lang, "Hey! Always online. What are we working on today?", "नमस्ते! मैं तैयार हूँ। आज क्या करना है?", "Hey! Online hoon. Batao, aaj kya plan hai?")
+            low.contains("kaise ho") || low.contains("how are you") || low.contains("kya haal") || low.contains("कैसे हो") ->
+                LanguageDetector.pick(lang, "Running at 100% and ready to help! How are you doing?", "बिल्कुल ठीक और तैयार! आप कैसे हैं?", "Ekdam mast chal raha hoon aur ready hoon! Tum batao, kaise ho?")
+            low.contains("kya kar rahe") || low.contains("what are you doing") || low.contains("क्या कर रहे") ->
+                LanguageDetector.pick(lang, "Just standing by like Jarvis, waiting for your next command.", "जार्विस की तरह तैयार बैठा हूँ, आपके अगले आदेश के इंतज़ार में।", "Jarvis ki tarah standby par hoon — bas tumhare agle idea ya command ka wait kar raha hoon.")
+            low.contains("who are you") || low.contains("tum kaun") || low.contains("apna naam") || low.contains("तुम कौन") ->
+                LanguageDetector.pick(lang, "I'm $name, your personal voice AI assistant built to chat and run your phone hands-free.", "मैं $name हूँ, आपका पर्सनल वॉइस AI असिस्टेंट।", "Main $name hoon — tumhara personal AI agent, bilkul Jarvis ki tarah!")
+            low.contains("joke") || low.contains("chutkula") || low.contains("जोक") || low.contains("चुटकुला") ->
+                LanguageDetector.pick(
+                    lang,
+                    "Why do programmers prefer dark mode? Because light attracts bugs!",
+                    "टीचर: बिजली कहाँ से आती है? छात्र: मामा के घर से, क्योंकि जब जाती है तो पापा कहते हैं फिर से काट दी!",
+                    "Doctor: Aapka dimag kamzor ho raha hai, badam khao. Patient: Yaad rakhunga sir… kya khana tha?"
+                )
+            low.contains("thank") || low.contains("shukriya") || low.contains("dhanyawad") || low.contains("धन्यवाद") || low.contains("शुक्रिया") ->
+                LanguageDetector.pick(lang, "Anytime! Always here whenever you need me.", "कोई बात नहीं! जब चाहें बुला लेना।", "Anytime! Kuch aur chahiye to bas bol dena.")
+            low.contains("good morning") || low.contains("suprabhat") || low.contains("सुप्रभात") ->
+                LanguageDetector.pick(lang, "Good morning! Let's make today awesome. Want your weather or news?", "सुप्रभात! आज का दिन शानदार बनाएं। मौसम या न्यूज़ सुनना है?", "Good morning! Aaj ka din zabardast banate hain. Mausam ya news bataoon?")
+            low.contains("good night") || low.contains("shubh ratri") || low.contains("शुभ रात्रि") ->
+                LanguageDetector.pick(lang, "Good night! Sleep well — want me to set a morning alarm?", "शुभ रात्रि! आराम से सोएं। सुबह का अलार्म लगा दूँ?", "Good night! Aaram se so jao — subah ka alarm lagana hai kya?")
+            low.contains("bore") || low.contains("बोर") ->
+                LanguageDetector.pick(lang, "Let's fix that! Want a quick joke, latest tech news, or should I open YouTube?", "चलो बोरियत दूर करते हैं! जोक सुनना है, न्यूज़, या YouTube खोल दूँ?", "Bore mat ho! Joke sunaoon, latest news bataoon, ya YouTube khol doon?")
+            else -> null
+        }
+    }
+
+    companion object {
+        fun isEndConversationPhrase(raw: String): Boolean {
+            val low = raw.lowercase().trim()
+                .replace(Regex("[.,!?।]"), "")
+                .replace(Regex("\\s+"), " ")
+            if (low.isBlank()) return false
+            val exact = setOf(
+                "bas", "bas karo", "bas ab", "ruk", "ruk jao", "ruko", "chup", "chup ho jao",
+                "band karo", "sunna band karo", "stop", "stop listening", "bye", "ok bye",
+                "okay bye", "goodbye", "good bye", "see you", "sleep", "go to sleep",
+                "bus", "बस", "बस करो", "रुक जाओ", "रुको", "चुप", "चुप हो जाओ", "बाय", "बंद करो"
+            )
+            return low in exact ||
+                low.startsWith("stop listening") ||
+                low.startsWith("sunna band") ||
+                low.endsWith("stop listening")
         }
     }
 

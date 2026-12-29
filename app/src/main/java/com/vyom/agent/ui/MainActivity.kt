@@ -14,6 +14,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -68,6 +70,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var orchestrator: VyomOrchestrator
     private lateinit var cloudSync: CloudSyncManager
     private val chatAdapter = ChatAdapter()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
@@ -75,6 +78,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var isListening = false
     private var isSpeaking = false
     private var pausedWakeForMic = false
+    private var liveSessionActive = false
+    private var shouldReopenMicAfterTts = false
+    private var consecutiveSilences = 0
+    private var isActivityPaused = false
+    private var autoListenRunnable: Runnable? = null
     private var pulseAnimator: ObjectAnimator? = null
     private var ambientGlowAnimator: ObjectAnimator? = null
     private var sideGlowAnimators: List<ObjectAnimator> = emptyList()
@@ -159,11 +167,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
+        isActivityPaused = false
+        updateLiveToggleUi()
         updatePermissionStatus()
         updateWakeAndSyncStatus()
         refreshPlannerLists()
         refreshEngineBadge()
         VyomWidgetProvider.refreshAll(this)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        isActivityPaused = true
+        cancelLiveSession(stopTts = false)
     }
 
     private fun personaAvatarRes(persona: VyomPersona): Int = when (persona) {
@@ -316,7 +332,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             applyChatBubbleFade()
         }
 
+        updateLiveToggleUi()
+        binding.btnLiveToggle.setOnClickListener {
+            val next = !prefs.liveAutoListen
+            prefs.liveAutoListen = next
+            if (!next) {
+                cancelLiveSession(stopTts = false)
+                Toast.makeText(this, "Auto-listen OFF — tap orb per command", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Live Auto-Listen ON — hands-free Jarvis chat!", Toast.LENGTH_SHORT).show()
+            }
+            updateLiveToggleUi()
+        }
+
         binding.btnNewChat.setOnClickListener {
+            cancelLiveSession(stopTts = true)
             orchestrator.clearConversation()
             chatAdapter.clear()
             showHomeTab()
@@ -327,7 +357,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val text = binding.etCommand.text.toString().trim()
             if (text.isNotEmpty()) {
                 binding.etCommand.text?.clear()
-                runCommand(text)
+                runCommand(text, fromVoice = false)
             }
         }
         binding.etCommand.setOnEditorActionListener { _, actionId, _ ->
@@ -335,11 +365,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val text = binding.etCommand.text.toString().trim()
                 if (text.isNotEmpty()) {
                     binding.etCommand.text?.clear()
-                    runCommand(text)
+                    runCommand(text, fromVoice = false)
                 }
                 true
             } else false
         }
+    }
+
+    private fun updateLiveToggleUi() {
+        val on = prefs.liveAutoListen
+        binding.btnLiveToggle.text = if (on) "● Live" else "Live Off"
+        binding.btnLiveToggle.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (on) R.color.vyom_success else R.color.vyom_text_muted
+            )
+        )
     }
 
     private fun setupVoiceOrb() {
@@ -368,12 +409,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         binding.btnVoiceOrb.setOnClickListener {
             when {
-                isSpeaking -> {
-                    tts?.stop()
+                isSpeaking || isListening || liveSessionActive -> {
+                    cancelLiveSession(stopTts = true)
+                    stopVoiceListening()
                     setSpeakingUi(false)
                 }
-                isListening -> stopVoiceListening()
-                else -> startVoiceListening()
+                else -> {
+                    liveSessionActive = prefs.liveAutoListen
+                    consecutiveSilences = 0
+                    startVoiceListening(isAutoContinue = false)
+                }
             }
         }
     }
@@ -392,24 +437,57 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         ).forEach { it.scaleY = 1f }
     }
 
-    private fun startVoiceListening() {
+    private fun scheduleAutoReListen(delayMs: Long = 450L) {
+        autoListenRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (!liveSessionActive || !prefs.liveAutoListen || isActivityPaused || binding.tabAgent.visibility != View.VISIBLE) {
+            return
+        }
+        val r = Runnable {
+            if (liveSessionActive && prefs.liveAutoListen && !isActivityPaused && !isSpeaking && !isListening && binding.tabAgent.visibility == View.VISIBLE) {
+                startVoiceListening(isAutoContinue = true)
+            }
+        }
+        autoListenRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelLiveSession(stopTts: Boolean) {
+        liveSessionActive = false
+        shouldReopenMicAfterTts = false
+        consecutiveSilences = 0
+        autoListenRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoListenRunnable = null
+        if (stopTts) {
+            tts?.stop()
+        }
+        if (!isListening) {
+            resumeWakeIfPaused()
+        }
+    }
+
+    private fun startVoiceListening(isAutoContinue: Boolean = false) {
         if (isSpeaking) {
             tts?.stop()
             setSpeakingUi(false)
         }
+        autoListenRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoListenRunnable = null
+
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
+            cancelLiveSession(stopTts = false)
             requestAllRuntimePermissions()
             Toast.makeText(this, "Grant Microphone permission to talk to Vyom", Toast.LENGTH_SHORT).show()
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            cancelLiveSession(stopTts = false)
             Toast.makeText(this, "Speech recognition not available on this device", Toast.LENGTH_SHORT).show()
             return
         }
 
-        if (VyomWakeWordService.isRunning) {
+        if (VyomWakeWordService.isRunning && !pausedWakeForMic) {
             VyomWakeWordService.instance?.pauseForOverlay()
             pausedWakeForMic = true
         }
@@ -418,9 +496,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    setListeningUi(true, getString(R.string.listening))
+                    val label = if (isAutoContinue || liveSessionActive) {
+                        "Live • Sun raha hoon… (tap orb to stop)"
+                    } else {
+                        getString(R.string.listening)
+                    }
+                    setListeningUi(true, label)
                 }
-                override fun onBeginningOfSpeech() = Unit
+                override fun onBeginningOfSpeech() {
+                    consecutiveSilences = 0
+                }
                 override fun onRmsChanged(rmsdB: Float) {
                     if (isListening) {
                         val norm = ((rmsdB + 2f) / 10f).coerceIn(0.25f, 1.35f)
@@ -434,16 +519,57 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     setListeningUi(false, "Thinking…")
                 }
                 override fun onError(error: Int) {
-                    setListeningUi(false, getString(R.string.tap_to_speak))
+                    val isSilence = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    if (isSilence && liveSessionActive && prefs.liveAutoListen && !isActivityPaused && binding.tabAgent.visibility == View.VISIBLE) {
+                        consecutiveSilences++
+                        if (consecutiveSilences <= 3) {
+                            setListeningUi(false, "Live • Sun raha hoon…")
+                            scheduleAutoReListen(delayMs = 450L)
+                            return
+                        }
+                    }
+                    cancelLiveSession(stopTts = false)
+                    val idleMsg = if (isSilence && prefs.liveAutoListen) {
+                        "Live paused — tap orb to continue"
+                    } else {
+                        getString(R.string.tap_to_speak)
+                    }
+                    setListeningUi(false, idleMsg)
                     resumeWakeIfPaused()
                 }
                 override fun onResults(results: Bundle?) {
                     val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    setListeningUi(false, getString(R.string.tap_to_speak))
-                    resumeWakeIfPaused()
-                    if (!spoken.isNullOrBlank()) {
-                        runCommand(spoken)
+                    if (spoken.isNullOrBlank()) {
+                        setListeningUi(false, getString(R.string.tap_to_speak))
+                        if (liveSessionActive && prefs.liveAutoListen && consecutiveSilences < 3) {
+                            consecutiveSilences++
+                            scheduleAutoReListen(450L)
+                        } else {
+                            cancelLiveSession(stopTts = false)
+                            resumeWakeIfPaused()
+                        }
+                        return
                     }
+
+                    consecutiveSilences = 0
+                    if (VyomOrchestrator.isEndConversationPhrase(spoken)) {
+                        val lang = LanguageDetector.detect(spoken, prefs.languageMode)
+                        val bye = LanguageDetector.pick(
+                            lang,
+                            "Okay, standing by! Tap the orb anytime you want to talk.",
+                            "ठीक है, मैं यहीं हूँ! जब बात करनी हो तो टैप कर लेना।",
+                            "Theek hai, main yahin hoon! Jab baat karni ho to orb tap kar dena."
+                        )
+                        cancelLiveSession(stopTts = false)
+                        setListeningUi(false, getString(R.string.tap_to_speak))
+                        appendMessage(ChatMessage(isUser = true, text = spoken))
+                        appendMessage(ChatMessage(isUser = false, text = bye, meta = "LIVE • STANDBY"))
+                        speak(bye, lang)
+                        return
+                    }
+
+                    setListeningUi(false, "Thinking…")
+                    runCommand(spoken, fromVoice = true)
                 }
                 override fun onPartialResults(partialResults: Bundle?) {
                     val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
@@ -460,6 +586,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.languageMode.speechLocale)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
         }
         speechRecognizer?.startListening(intent)
     }
@@ -472,7 +600,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun stopVoiceListening() {
-        speechRecognizer?.stopListening()
+        runCatching { speechRecognizer?.stopListening() }
+        runCatching { speechRecognizer?.cancel() }
         setListeningUi(false, getString(R.string.tap_to_speak))
         resumeWakeIfPaused()
     }
@@ -506,14 +635,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun setSpeakingUi(active: Boolean) {
         isSpeaking = active
         if (active) {
-            binding.tvVoiceStatus.text = "${prefs.selectedPersona.displayName} bol raha hai… (tap orb to stop)"
+            binding.tvVoiceStatus.text = if (liveSessionActive && shouldReopenMicAfterTts) {
+                "${prefs.selectedPersona.displayName} bol raha hai… (phir auto sunega)"
+            } else {
+                "${prefs.selectedPersona.displayName} bol raha hai… (tap orb to stop)"
+            }
             binding.tvVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.vyom_accent))
             binding.btnVoiceOrb.setBackgroundResource(R.drawable.bg_voice_orb_speaking)
             pulseAnimator?.start()
             startWaveAnimation()
             updateAmbientGlow(active = true)
         } else if (!isListening) {
-            binding.tvVoiceStatus.text = getString(R.string.tap_to_speak)
+            binding.tvVoiceStatus.text = if (shouldReopenMicAfterTts && liveSessionActive) {
+                "Live • Sun raha hoon…"
+            } else {
+                getString(R.string.tap_to_speak)
+            }
             binding.tvVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.vyom_text_muted))
             binding.btnVoiceOrb.setBackgroundResource(R.drawable.bg_voice_orb)
             pulseAnimator?.cancel()
@@ -524,7 +661,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun runCommand(text: String) {
+    private fun runCommand(text: String, fromVoice: Boolean = false) {
         appendMessage(ChatMessage(isUser = true, text = text))
         binding.tvVoiceStatus.text = "Processing…"
 
@@ -533,6 +670,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val result = orchestrator.handleCommand(
                 rawText = text,
                 onCallConfirmNeeded = { target, speakerOn ->
+                    shouldReopenMicAfterTts = false
+                    liveSessionActive = false
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Confirm Voice Call")
                         .setMessage("Call $target${if (speakerOn) " on speaker" else ""}?")
@@ -553,7 +692,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
             )
 
-            binding.tvVoiceStatus.text = getString(R.string.tap_to_speak)
             val meta = "${result.actionBadge} • ${result.engine} • ${result.language}"
             val displayText = if (!result.needsPermissionHint.isNullOrBlank()) {
                 "${result.reply}\n→ Tip: ${result.needsPermissionHint}"
@@ -567,6 +705,29 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     isError = !result.success
                 )
             )
+
+            val openedExternal = result.actionBadge in setOf("CALL", "YOUTUBE", "BROWSER", "MAP", "CALENDAR", "APP")
+            val shouldContinueLive = fromVoice && liveSessionActive && prefs.liveAutoListen &&
+                !openedExternal && !isActivityPaused && binding.tabAgent.visibility == View.VISIBLE
+
+            if (shouldContinueLive) {
+                if (prefs.speakReplies && ttsReady) {
+                    shouldReopenMicAfterTts = true
+                } else {
+                    shouldReopenMicAfterTts = false
+                    scheduleAutoReListen(delayMs = 600L)
+                }
+            } else {
+                shouldReopenMicAfterTts = false
+                if (!shouldContinueLive && openedExternal) {
+                    liveSessionActive = false
+                }
+                if (!prefs.speakReplies || !ttsReady) {
+                    binding.tvVoiceStatus.text = getString(R.string.tap_to_speak)
+                    resumeWakeIfPaused()
+                }
+            }
+
             speak(result.reply, result.language)
             refreshPlannerLists()
             if (result.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
@@ -603,6 +764,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun setupNavigation() {
         binding.bottomNav.setOnItemSelectedListener { item ->
+            if (item.itemId != R.id.nav_agent) {
+                cancelLiveSession(stopTts = false)
+            }
             binding.tabAgent.visibility = if (item.itemId == R.id.nav_agent) View.VISIBLE else View.GONE
             binding.tabPlanner.visibility = if (item.itemId == R.id.nav_planner) View.VISIBLE else View.GONE
             binding.tabSettings.visibility = if (item.itemId == R.id.nav_settings) View.VISIBLE else View.GONE
@@ -1107,16 +1271,35 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     runOnUiThread { setSpeakingUi(true) }
                 }
                 override fun onDone(utteranceId: String?) {
-                    runOnUiThread { setSpeakingUi(false) }
+                    runOnUiThread { onTtsFinished() }
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    runOnUiThread { setSpeakingUi(false) }
+                    runOnUiThread { onTtsFinished() }
                 }
                 override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                    runOnUiThread { setSpeakingUi(false) }
+                    runOnUiThread {
+                        shouldReopenMicAfterTts = false
+                        setSpeakingUi(false)
+                        if (!isListening) resumeWakeIfPaused()
+                    }
                 }
             })
+        }
+    }
+
+    private fun onTtsFinished() {
+        setSpeakingUi(false)
+        if (shouldReopenMicAfterTts && liveSessionActive && prefs.liveAutoListen &&
+            !isActivityPaused && binding.tabAgent.visibility == View.VISIBLE
+        ) {
+            shouldReopenMicAfterTts = false
+            scheduleAutoReListen(delayMs = 450L)
+        } else {
+            shouldReopenMicAfterTts = false
+            if (!isListening) {
+                resumeWakeIfPaused()
+            }
         }
     }
 
@@ -1142,6 +1325,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacksAndMessages(null)
+        cancelLiveSession(stopTts = false)
         resumeWakeIfPaused()
         speechRecognizer?.destroy()
         tts?.shutdown()

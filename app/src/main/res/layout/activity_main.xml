@@ -59,6 +59,21 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/btnLiveToggle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp"
+            android:text="● Live"
+            android:textColor="@color/vyom_success"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/btnNewChat"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

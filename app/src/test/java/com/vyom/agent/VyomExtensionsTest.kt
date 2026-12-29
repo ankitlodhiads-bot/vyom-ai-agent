@@ -125,4 +125,15 @@ class VyomExtensionsTest {
             assertTrue("${p.name} rate out of subtle range", p.ttsRate in 0.92f..1.08f)
         }
     }
+
+    @Test
+    fun detectsEndConversationPhrases() {
+        assertTrue(com.vyom.agent.core.VyomOrchestrator.isEndConversationPhrase("bas"))
+        assertTrue(com.vyom.agent.core.VyomOrchestrator.isEndConversationPhrase("Ok bye!"))
+        assertTrue(com.vyom.agent.core.VyomOrchestrator.isEndConversationPhrase("chup ho jao"))
+        assertTrue(com.vyom.agent.core.VyomOrchestrator.isEndConversationPhrase("stop listening"))
+        assertTrue(com.vyom.agent.core.VyomOrchestrator.isEndConversationPhrase("बस करो"))
+        assertFalse(com.vyom.agent.core.VyomOrchestrator.isEndConversationPhrase("aaj ka mausam kaisa hai"))
+        assertFalse(com.vyom.agent.core.VyomOrchestrator.isEndConversationPhrase("mujhe ek joke sunao"))
+    }
 }
