@@ -15,11 +15,24 @@
         android:paddingHorizontal="18dp"
         android:paddingVertical="12dp">
 
-        <ImageView
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:contentDescription="@string/app_name"
-            android:src="@drawable/ic_vyom_logo" />
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardHeaderAvatar"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            app:cardBackgroundColor="@color/vyom_surface_elevated"
+            app:cardCornerRadius="18dp"
+            app:cardElevation="0dp"
+            app:strokeColor="@color/vyom_accent"
+            app:strokeWidth="1.5dp">
+
+            <ImageView
+                android:id="@+id/ivHeaderAvatar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@string/app_name"
+                android:scaleType="centerCrop"
+                android:src="@drawable/model_vyom" />
+        </com.google.android.material.card.MaterialCardView>
 
         <LinearLayout
             android:layout_width="0dp"
@@ -79,7 +92,7 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <!-- TAB 1: VOICE AGENT HUB (AI Model Showcase + Ambient Glow + Faded Chat) -->
+        <!-- TAB 1: VOICE AGENT HUB (AI Model Avatar Showcase + Ambient Glow + Faded Chat) -->
         <LinearLayout
             android:id="@+id/tabAgent"
             android:layout_width="match_parent"
@@ -87,7 +100,7 @@
             android:orientation="vertical"
             android:visibility="visible">
 
-            <!-- Selectable AI Models Row -->
+            <!-- Selectable AI Models Row (with circular portrait thumbnails) -->
             <HorizontalScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -103,7 +116,7 @@
                     android:orientation="horizontal" />
             </HorizontalScrollView>
 
-            <!-- Upper Stage: Active AI Model with Ambient Light Glow (ALWAYS clearly visible!) -->
+            <!-- Upper Stage: Active AI Model Portrait with Ambient Light Glow (ALWAYS clearly visible!) -->
             <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
@@ -112,55 +125,67 @@
                 <!-- Ambient radial glow around active AI model (brightens & breathes while speaking/listening) -->
                 <View
                     android:id="@+id/ambientGlowView"
-                    android:layout_width="250dp"
-                    android:layout_height="250dp"
+                    android:layout_width="290dp"
+                    android:layout_height="290dp"
                     android:layout_gravity="top|center_horizontal"
-                    android:layout_marginTop="4dp"
-                    android:alpha="0.34"
+                    android:layout_marginTop="0dp"
+                    android:alpha="0.38"
                     android:background="@drawable/bg_ambient_vyom" />
 
                 <!-- Subtle side ambient light strips that softly glow while Vyom talks -->
                 <View
                     android:id="@+id/ambientSideLeft"
                     android:layout_width="6dp"
-                    android:layout_height="150dp"
+                    android:layout_height="170dp"
                     android:layout_gravity="top|start"
-                    android:layout_marginTop="52dp"
+                    android:layout_marginTop="56dp"
                     android:alpha="0.22"
                     android:background="@drawable/bg_wave_bar" />
 
                 <View
                     android:id="@+id/ambientSideRight"
                     android:layout_width="6dp"
-                    android:layout_height="150dp"
+                    android:layout_height="170dp"
                     android:layout_gravity="top|end"
-                    android:layout_marginTop="52dp"
+                    android:layout_marginTop="56dp"
                     android:alpha="0.22"
                     android:background="@drawable/bg_wave_bar" />
 
-                <!-- Active AI Model Title Card (always sharp in upper half!) -->
+                <!-- Active AI Model Avatar & Title (always sharp in upper half!) -->
                 <LinearLayout
                     android:id="@+id/activePersonaStage"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_gravity="top|center_horizontal"
-                    android:layout_marginTop="62dp"
+                    android:layout_marginTop="48dp"
                     android:gravity="center"
                     android:orientation="vertical"
                     android:paddingHorizontal="20dp">
 
-                    <ImageView
-                        android:id="@+id/ivActiveCore"
-                        android:layout_width="62dp"
-                        android:layout_height="62dp"
-                        android:contentDescription="Active AI model"
-                        android:src="@drawable/ic_vyom_logo" />
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/cardActiveCore"
+                        android:layout_width="148dp"
+                        android:layout_height="148dp"
+                        app:cardBackgroundColor="@color/vyom_surface_elevated"
+                        app:cardCornerRadius="74dp"
+                        app:cardElevation="10dp"
+                        app:strokeColor="@color/vyom_accent"
+                        app:strokeWidth="3dp">
+
+                        <ImageView
+                            android:id="@+id/ivActiveCore"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:contentDescription="Active AI model"
+                            android:scaleType="centerCrop"
+                            android:src="@drawable/model_vyom" />
+                    </com.google.android.material.card.MaterialCardView>
 
                     <TextView
                         android:id="@+id/tvActiveModelName"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="12dp"
                         android:text="Vyom"
                         android:textColor="@color/vyom_text"
                         android:textSize="22sp"
@@ -171,7 +196,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="Balanced daily AI assistant"
+                        android:text="Warm daily AI companion"
                         android:textColor="@color/vyom_text_muted"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -205,20 +230,7 @@
                 </FrameLayout>
             </FrameLayout>
 
-            <!-- Compact Quick Commands Strip -->
-            <HorizontalScrollView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingHorizontal="14dp"
-                android:paddingTop="2dp"
-                android:scrollbars="none">
-
-                <com.google.android.material.chip.ChipGroup
-                    android:id="@+id/chipGroupQuick"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    app:singleLine="true" />
-            </HorizontalScrollView>
+            <!-- Quick command chips removed per user request for a clean Home screen -->
 
             <!-- Voice Orb Status & Animated Speaking Waveform -->
             <LinearLayout

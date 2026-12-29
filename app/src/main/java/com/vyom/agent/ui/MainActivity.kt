@@ -27,7 +27,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.LinearLayout
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,7 +36,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
-import com.google.android.material.chip.Chip
+import com.google.android.material.card.MaterialCardView
 import com.vyom.agent.R
 import com.vyom.agent.core.LanguageDetector
 import com.vyom.agent.core.VyomOrchestrator
@@ -78,7 +78,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var ambientGlowAnimator: ObjectAnimator? = null
     private var sideGlowAnimators: List<ObjectAnimator> = emptyList()
     private var waveAnimators: List<ObjectAnimator> = emptyList()
-    private val personaViews = mutableMapOf<VyomPersona, TextView>()
+    private val personaViews = mutableMapOf<VyomPersona, View>()
     private var shouldResetToHome = false
     private var skipNextHomeReset = false
 
@@ -101,7 +101,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         setupPersonaStrip()
         setupChat()
-        setupQuickChips()
         setupVoiceOrb()
         setupNavigation()
         setupPlanner()
@@ -166,59 +165,89 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         VyomWidgetProvider.refreshAll(this)
     }
 
+    private fun personaAvatarRes(persona: VyomPersona): Int = when (persona) {
+        VyomPersona.VYOM -> R.drawable.model_vyom
+        VyomPersona.EXTRAORDINARY -> R.drawable.model_extraordinary
+        VyomPersona.CYBER -> R.drawable.model_cyber
+        VyomPersona.SWIFT -> R.drawable.model_swift
+        VyomPersona.GURU -> R.drawable.model_guru
+    }
+
+    private fun personaAccentHex(persona: VyomPersona): String = when (persona) {
+        VyomPersona.VYOM -> "#6C8CFF"
+        VyomPersona.EXTRAORDINARY -> "#38BDF8"
+        VyomPersona.CYBER -> "#EC4899"
+        VyomPersona.SWIFT -> "#A855F7"
+        VyomPersona.GURU -> "#F59E0B"
+    }
+
+    private fun personaGlowRes(persona: VyomPersona): Int = when (persona) {
+        VyomPersona.VYOM -> R.drawable.bg_ambient_vyom
+        VyomPersona.EXTRAORDINARY -> R.drawable.bg_ambient_extraordinary
+        VyomPersona.CYBER -> R.drawable.bg_ambient_cyber
+        VyomPersona.SWIFT -> R.drawable.bg_ambient_swift
+        VyomPersona.GURU -> R.drawable.bg_ambient_guru
+    }
+
     private fun setupPersonaStrip() {
+        val inflater = LayoutInflater.from(this)
         binding.personaStrip.removeAllViews()
         personaViews.clear()
-        val dp = resources.displayMetrics.density
+
         VyomPersona.entries.forEach { persona ->
-            val pill = TextView(this).apply {
-                text = persona.shortName
-                textSize = 12f
-                setPadding((14 * dp).toInt(), (7 * dp).toInt(), (14 * dp).toInt(), (7 * dp).toInt())
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginEnd = (8 * dp).toInt()
-                }
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    prefs.selectedPersona = persona
-                    applyPersonaUi(persona)
-                }
+            val pill = inflater.inflate(R.layout.item_persona_pill, binding.personaStrip, false)
+            val thumb = pill.findViewById<ImageView>(R.id.ivThumb)
+            val label = pill.findViewById<TextView>(R.id.tvPersonaName)
+            thumb.setImageResource(personaAvatarRes(persona))
+            label.text = persona.shortName
+            pill.setOnClickListener {
+                prefs.selectedPersona = persona
+                applyPersonaUi(persona)
             }
             personaViews[persona] = pill
             binding.personaStrip.addView(pill)
         }
+
+        // Tapping the big portrait cycles to the next AI model
+        binding.cardActiveCore.setOnClickListener {
+            val entries = VyomPersona.entries
+            val next = entries[(entries.indexOf(prefs.selectedPersona) + 1) % entries.size]
+            prefs.selectedPersona = next
+            applyPersonaUi(next)
+        }
+
         applyPersonaUi(prefs.selectedPersona)
     }
 
     private fun applyPersonaUi(persona: VyomPersona) {
+        val accentColor = Color.parseColor(personaAccentHex(persona))
+        val avatarRes = personaAvatarRes(persona)
+
         personaViews.forEach { (p, view) ->
             val selected = p == persona
+            val label = view.findViewById<TextView>(R.id.tvPersonaName)
+            val cardThumb = view.findViewById<MaterialCardView>(R.id.cardThumb)
             view.setBackgroundResource(if (selected) R.drawable.bg_persona_selected else R.drawable.bg_card)
-            view.setTextColor(
+            label.setTextColor(
                 ContextCompat.getColor(
                     this,
                     if (selected) R.color.vyom_text else R.color.vyom_text_muted
                 )
             )
+            label.paint.isFakeBoldText = selected
+            cardThumb.strokeColor = if (selected) accentColor else ContextCompat.getColor(this, R.color.vyom_border)
             view.alpha = if (selected) 1f else 0.78f
-            view.paint.isFakeBoldText = selected
         }
 
+        binding.ivActiveCore.setImageResource(avatarRes)
+        binding.ivHeaderAvatar.setImageResource(avatarRes)
+        binding.cardActiveCore.strokeColor = accentColor
+        binding.cardHeaderAvatar.strokeColor = accentColor
         binding.tvActiveModelName.text = persona.displayName
         binding.tvActiveModelTagline.text = persona.tagline
 
-        val (glowRes, sideColorHex) = when (persona) {
-            VyomPersona.VYOM -> R.drawable.bg_ambient_vyom to "#6C8CFF"
-            VyomPersona.EXTRAORDINARY -> R.drawable.bg_ambient_extraordinary to "#A855F7"
-            VyomPersona.SWIFT -> R.drawable.bg_ambient_swift to "#10B981"
-            VyomPersona.GURU -> R.drawable.bg_ambient_guru to "#F59E0B"
-        }
-        binding.ambientGlowView.setBackgroundResource(glowRes)
-        val tint = ColorStateList.valueOf(Color.parseColor(sideColorHex))
+        binding.ambientGlowView.setBackgroundResource(personaGlowRes(persona))
+        val tint = ColorStateList.valueOf(accentColor)
         binding.ambientSideLeft.backgroundTintList = tint
         binding.ambientSideRight.backgroundTintList = tint
         updateAmbientGlow(active = isSpeaking || isListening)
@@ -299,32 +328,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
                 true
             } else false
-        }
-    }
-
-    private fun setupQuickChips() {
-        val samples = listOf(
-            "Aaj ka mausam kaisa hai",
-            "Today's news",
-            "Google search gold rate today",
-            "Light on",
-            "Open YouTube and search best camera",
-            "Kitne baje hain",
-            "15% of 2000",
-            "Rahul ko call karo",
-            "मम्मी को कॉल करो",
-            "Scroll down"
-        )
-        samples.forEach { sample ->
-            val chip = Chip(this).apply {
-                text = sample
-                setChipBackgroundColorResource(R.color.vyom_surface_elevated)
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.vyom_text))
-                setChipStrokeColorResource(R.color.vyom_border)
-                chipStrokeWidth = 1f
-                setOnClickListener { runCommand(sample) }
-            }
-            binding.chipGroupQuick.addView(chip)
         }
     }
 
