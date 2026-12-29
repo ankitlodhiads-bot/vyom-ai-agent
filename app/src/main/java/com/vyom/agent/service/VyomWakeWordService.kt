@@ -301,6 +301,13 @@ class VyomWakeWordService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun runBackgroundCommand(command: String) {
+        if (VyomOrchestrator.isEndConversationPhrase(command)) {
+            tts?.stop()
+            VyomFloatingService.instance?.setIdleState()
+            updateNotification("Stopped speaking — listening for \"Hey Vyom\"")
+            scheduleListen(600L)
+            return
+        }
         updateNotification("Running: \"$command\"")
         VyomFloatingService.instance?.showStatus("“$command”", autoHideMs = 0L)
         serviceScope.launch {

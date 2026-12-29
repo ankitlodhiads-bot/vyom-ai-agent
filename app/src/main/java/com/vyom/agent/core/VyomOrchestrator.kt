@@ -88,28 +88,30 @@ class VyomOrchestrator(
         if (commands.size == 1) {
             val cmd = commands.first()
             val rawResult = execute(cmd, onCallConfirmNeeded)
-            val result = applyPersonaPostProcess(persona, cmd.action, rawResult)
+            val ext = rawResult.launchedExternal || launchesExternalUi(cmd.action)
+            val result = applyPersonaPostProcess(persona, cmd.action, rawResult).copy(launchedExternal = ext)
             VyomConversationMemory.recordExchange(text, result.reply)
             db.logCommand(text, result.reply, result.language.name, result.engine, result.success)
             if (result.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
                 com.vyom.agent.widget.VyomWidgetProvider.refreshAll(context)
             }
-            if (result.success && launchesExternalUi(cmd.action)) {
+            if (result.success && ext) {
                 maybeShowFloatingBubble(result.reply)
             }
             return result
         }
 
-        // Execute multi-task sequence with persona-tuned timing (Cyber & Swift are extra snappy!)
+        // Execute multi-task sequence with smart waits for app cold-start & screenshot save
         val uiDelayMs = when (persona) {
-            com.vyom.agent.model.VyomPersona.CYBER -> 850L
-            com.vyom.agent.model.VyomPersona.SWIFT -> 750L
-            else -> 1100L
+            com.vyom.agent.model.VyomPersona.CYBER -> 1400L
+            com.vyom.agent.model.VyomPersona.SWIFT -> 1300L
+            else -> 1800L
         }
+        val screenshotSaveDelayMs = 1400L
         val stepDelayMs = when (persona) {
-            com.vyom.agent.model.VyomPersona.CYBER -> 150L
-            com.vyom.agent.model.VyomPersona.SWIFT -> 120L
-            else -> 250L
+            com.vyom.agent.model.VyomPersona.CYBER -> 250L
+            com.vyom.agent.model.VyomPersona.SWIFT -> 200L
+            else -> 350L
         }
 
         val results = mutableListOf<ExecutionResult>()
@@ -120,16 +122,20 @@ class VyomOrchestrator(
             if (i > 0) {
                 val prev = commands[i - 1].action
                 val prevLaunchedUi = launchesExternalUi(prev)
-                val curNeedsUi = cmd.action is AgentAction.Scroll || cmd.action is AgentAction.TapText || cmd.action is AgentAction.TypeText
-                if (prevLaunchedUi && curNeedsUi) {
-                    kotlinx.coroutines.delay(uiDelayMs)
-                } else {
-                    kotlinx.coroutines.delay(stepDelayMs)
+                val curNeedsUi = cmd.action is AgentAction.Scroll ||
+                    cmd.action is AgentAction.TapText ||
+                    cmd.action is AgentAction.TypeText ||
+                    cmd.action is AgentAction.TakeScreenshot
+                when {
+                    prevLaunchedUi && curNeedsUi -> kotlinx.coroutines.delay(uiDelayMs)
+                    prev is AgentAction.TakeScreenshot -> kotlinx.coroutines.delay(screenshotSaveDelayMs)
+                    prevLaunchedUi && launchesExternalUi(cmd.action) -> kotlinx.coroutines.delay(900L)
+                    else -> kotlinx.coroutines.delay(stepDelayMs)
                 }
             }
             val r = execute(cmd, onCallConfirmNeeded)
             results.add(r)
-            if (r.success && launchesExternalUi(cmd.action)) {
+            if (r.success && (r.launchedExternal || launchesExternalUi(cmd.action))) {
                 launchedExternal = true
             }
             if (r.actionBadge in setOf("HABIT+", "HABIT ✓", "TASK+", "TASK ✓", "TASK-")) {
@@ -159,7 +165,8 @@ class VyomOrchestrator(
             actionBadge = multiBadge,
             language = primary.language,
             engine = primary.engine,
-            needsPermissionHint = firstHint
+            needsPermissionHint = firstHint,
+            launchedExternal = launchedExternal
         )
         VyomConversationMemory.recordExchange(text, combined.reply)
         db.logCommand(text, combined.reply, combined.language.name, combined.engine, combined.success)
@@ -210,7 +217,13 @@ class VyomOrchestrator(
     }
 
     private fun launchesExternalUi(action: AgentAction): Boolean =
-        action is AgentAction.OpenApp || action is AgentAction.BrowseUrl || action is AgentAction.OpenMap
+        action is AgentAction.OpenApp ||
+            action is AgentAction.BrowseUrl ||
+            action is AgentAction.OpenMap ||
+            action is AgentAction.Research ||
+            action is AgentAction.AddCalendarEvent ||
+            action is AgentAction.ListCalendarEvents ||
+            action is AgentAction.CallContact
 
     private fun maybeShowFloatingBubble(statusHint: String) {
         if (!prefs.floatingBubbleEnabled) return
@@ -229,7 +242,7 @@ class VyomOrchestrator(
         } else {
             detail
         }
-        return ExecutionResult(ok, reply, "CALL", lang, "Local", hint)
+        return ExecutionResult(ok, reply, "CALL", lang, "Local", hint, launchedExternal = ok)
     }
 
     private suspend fun execute(
@@ -570,6 +583,10 @@ class VyomOrchestrator(
                 val activePersona = prefs.selectedPersona
                 val isPro = activePersona == com.vyom.agent.model.VyomPersona.EXTRAORDINARY
                 val isSwift = activePersona == com.vyom.agent.model.VyomPersona.SWIFT
+
+                // Always direct user to the live Google Search page so they can SEE AND HEAR the answer!
+                val openedBrowser = productivity.browse(a.query, youtube = false)
+
                 val geminiAns = if (prefs.geminiApiKey.isNotBlank()) {
                     gemini.research(
                         query = a.query,
@@ -598,10 +615,8 @@ class VyomOrchestrator(
                 val badge = if (isPro) "PRO SEARCH" else "SEARCH"
 
                 if (!finalAnswer.isNullOrBlank()) {
-                    if (a.openBrowserToo) productivity.browse(a.query, youtube = false)
-                    ExecutionResult(true, finalAnswer, badge, l, usedEngine)
+                    ExecutionResult(true, finalAnswer, badge, l, usedEngine, launchedExternal = openedBrowser)
                 } else {
-                    productivity.browse(a.query, youtube = false)
                     val errNote = if (prefs.geminiApiKey.isNotBlank() && !gemini.lastError.isNullOrBlank()) {
                         "\n(Gemini note: ${gemini.lastError})"
                     } else ""
@@ -615,7 +630,8 @@ class VyomOrchestrator(
                         ),
                         badge,
                         l,
-                        eng
+                        eng,
+                        launchedExternal = openedBrowser
                     )
                 }
             }
@@ -683,15 +699,21 @@ class VyomOrchestrator(
                 .replace(Regex("\\s+"), " ")
             if (low.isBlank()) return false
             val exact = setOf(
-                "bas", "bas karo", "bas ab", "ruk", "ruk jao", "ruko", "chup", "chup ho jao",
-                "band karo", "sunna band karo", "stop", "stop listening", "bye", "ok bye",
+                "bas", "bas karo", "bas ab", "ruk", "ruk jao", "ruko", "chup", "chup ho jao", "chup raho",
+                "band karo", "sunna band karo", "bolna band karo", "stop", "stop speaking", "stop talking",
+                "stop listening", "quiet", "silence", "bye", "ok bye",
                 "okay bye", "goodbye", "good bye", "see you", "sleep", "go to sleep",
-                "bus", "बस", "बस करो", "रुक जाओ", "रुको", "चुप", "चुप हो जाओ", "बाय", "बंद करो"
+                "bus", "बस", "बस करो", "रुक जाओ", "रुको", "चुप", "चुप हो जाओ", "चुप रहो",
+                "बोलना बंद करो", "बाय", "बंद करो"
             )
             return low in exact ||
                 low.startsWith("stop listening") ||
+                low.startsWith("stop speaking") ||
+                low.startsWith("stop talking") ||
                 low.startsWith("sunna band") ||
-                low.endsWith("stop listening")
+                low.startsWith("bolna band") ||
+                low.endsWith("stop listening") ||
+                low.endsWith("stop speaking")
         }
     }
 

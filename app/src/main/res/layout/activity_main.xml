@@ -229,7 +229,7 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Lower Half ONLY: Chat bubbles fade themselves cleanly upward (zero dark scrim line!) -->
+                <!-- Response text bubbles hidden per user request: pure voice + glowing AI model experience -->
                 <androidx.recyclerview.widget.RecyclerView
                     android:id="@+id/rvChat"
                     android:layout_width="match_parent"
@@ -240,7 +240,8 @@
                     android:overScrollMode="never"
                     android:paddingHorizontal="14dp"
                     android:paddingTop="32dp"
-                    android:paddingBottom="6dp" />
+                    android:paddingBottom="6dp"
+                    android:visibility="gone" />
             </FrameLayout>
 
             <!-- Quick command chips removed per user request for a clean Home screen -->

@@ -553,18 +553,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                     consecutiveSilences = 0
                     if (VyomOrchestrator.isEndConversationPhrase(spoken)) {
-                        val lang = LanguageDetector.detect(spoken, prefs.languageMode)
-                        val bye = LanguageDetector.pick(
-                            lang,
-                            "Okay, standing by! Tap the orb anytime you want to talk.",
-                            "ठीक है, मैं यहीं हूँ! जब बात करनी हो तो टैप कर लेना।",
-                            "Theek hai, main yahin hoon! Jab baat karni ho to orb tap kar dena."
-                        )
-                        cancelLiveSession(stopTts = false)
-                        setListeningUi(false, getString(R.string.tap_to_speak))
-                        appendMessage(ChatMessage(isUser = true, text = spoken))
-                        appendMessage(ChatMessage(isUser = false, text = bye, meta = "LIVE • STANDBY"))
-                        speak(bye, lang)
+                        cancelLiveSession(stopTts = true)
+                        setSpeakingUi(false)
+                        setListeningUi(false, "Stopped — tap orb to talk")
                         return
                     }
 
@@ -706,7 +697,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 )
             )
 
-            val openedExternal = result.actionBadge in setOf("CALL", "YOUTUBE", "BROWSER", "MAP", "CALENDAR", "APP")
+            val openedExternal = result.launchedExternal ||
+                result.actionBadge in setOf("CALL", "YOUTUBE", "BROWSER", "MAP", "CALENDAR", "APP", "SEARCH", "PRO SEARCH")
             val shouldContinueLive = fromVoice && liveSessionActive && prefs.liveAutoListen &&
                 !openedExternal && !isActivityPaused && binding.tabAgent.visibility == View.VISIBLE
 

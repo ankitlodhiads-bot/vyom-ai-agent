@@ -136,4 +136,30 @@ class VyomExtensionsTest {
         assertFalse(com.vyom.agent.core.VyomOrchestrator.isEndConversationPhrase("aaj ka mausam kaisa hai"))
         assertFalse(com.vyom.agent.core.VyomOrchestrator.isEndConversationPhrase("mujhe ek joke sunao"))
     }
+
+    @Test
+    fun parsesLongImplicitMultiCommandChain() {
+        val chain = LocalCommandParser.parseMulti(
+            "vyom open youtube take screenshot then go to gallery and then open Google and search python"
+        ).map { it.action }
+
+        assertEquals(4, chain.size)
+        assertTrue(chain[0] is AgentAction.OpenApp && (chain[0] as AgentAction.OpenApp).appName == "youtube")
+        assertTrue(chain[1] is AgentAction.TakeScreenshot)
+        assertTrue(chain[2] is AgentAction.OpenApp && (chain[2] as AgentAction.OpenApp).appName == "gallery")
+        assertTrue(chain[3] is AgentAction.Research)
+        val research = chain[3] as AgentAction.Research
+        assertEquals("python", research.query)
+        assertTrue(research.openBrowserToo)
+    }
+
+    @Test
+    fun stopDoesNotMapToCloseApp() {
+        val stopAction = LocalCommandParser.parse("stop").action
+        assertFalse(stopAction is AgentAction.CloseApp)
+        val chupAction = LocalCommandParser.parse("chup ho jao").action
+        assertFalse(chupAction is AgentAction.CloseApp)
+        val closeApp = LocalCommandParser.parse("close app").action
+        assertTrue(closeApp is AgentAction.CloseApp)
+    }
 }

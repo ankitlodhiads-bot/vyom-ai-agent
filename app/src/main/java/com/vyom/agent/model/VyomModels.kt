@@ -122,7 +122,8 @@ data class ExecutionResult(
     val actionBadge: String,
     val language: DetectedLanguage,
     val engine: String,
-    val needsPermissionHint: String? = null
+    val needsPermissionHint: String? = null,
+    val launchedExternal: Boolean = false
 )
 
 enum class VyomPersona(

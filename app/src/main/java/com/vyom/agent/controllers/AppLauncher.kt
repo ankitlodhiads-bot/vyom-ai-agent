@@ -23,6 +23,8 @@ class AppLauncher(private val context: Context) {
         "telegram" to listOf("org.telegram.messenger"),
         "chrome" to listOf("com.android.chrome"),
         "browser" to listOf("com.android.chrome", "com.sec.android.app.sbrowser"),
+        "google" to listOf("com.google.android.googlequicksearchbox", "com.android.chrome"),
+        "गूगल" to listOf("com.google.android.googlequicksearchbox", "com.android.chrome"),
         "maps" to listOf("com.google.android.apps.maps"),
         "google maps" to listOf("com.google.android.apps.maps"),
         "मैप" to listOf("com.google.android.apps.maps"),
@@ -33,9 +35,27 @@ class AppLauncher(private val context: Context) {
         "कैलेंडर" to listOf("com.google.android.calendar", "com.android.calendar"),
         "clock" to listOf("com.google.android.deskclock", "com.android.deskclock"),
         "alarm" to listOf("com.google.android.deskclock", "com.android.deskclock"),
-        "photos" to listOf("com.google.android.apps.photos"),
-        "gallery" to listOf("com.google.android.apps.photos", "com.sec.android.gallery3d"),
-        "गैलरी" to listOf("com.google.android.apps.photos", "com.sec.android.gallery3d"),
+        "photos" to listOf("com.google.android.apps.photos", "com.miui.gallery", "com.sec.android.gallery3d"),
+        "gallery" to listOf(
+            "com.sec.android.gallery3d",
+            "com.miui.gallery",
+            "com.coloros.gallery3d",
+            "com.vivo.gallery",
+            "com.oneplus.gallery",
+            "com.oppo.gallery3d",
+            "com.android.gallery3d",
+            "com.google.android.apps.photos"
+        ),
+        "गैलरी" to listOf(
+            "com.sec.android.gallery3d",
+            "com.miui.gallery",
+            "com.coloros.gallery3d",
+            "com.vivo.gallery",
+            "com.oneplus.gallery",
+            "com.oppo.gallery3d",
+            "com.android.gallery3d",
+            "com.google.android.apps.photos"
+        ),
         "play store" to listOf("com.android.vending"),
         "playstore" to listOf("com.android.vending"),
         "calculator" to listOf("com.google.android.calculator", "com.android.calculator2"),
@@ -59,7 +79,7 @@ class AppLauncher(private val context: Context) {
     fun launch(rawName: String): Pair<Boolean, String> {
         val query = rawName.lowercase().trim()
 
-        // Special intents for camera, dialer, settings
+        // Special intents for camera, dialer, settings, gallery
         if (query in setOf("camera", "कैमरा")) {
             val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -78,6 +98,21 @@ class AppLauncher(private val context: Context) {
             val intent = Intent(Intent.ACTION_DIAL).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
             return runCatching { context.startActivity(intent); true to "Phone" }
                 .getOrElse { false to rawName }
+        }
+        if (query in setOf("gallery", "गैलरी", "photos")) {
+            val pm = context.packageManager
+            aliasToPackageHints[query]?.forEach { pkg ->
+                pm.getLaunchIntentForPackage(pkg)?.let { launchIntent ->
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(launchIntent)
+                    return true to labelFor(pm, pkg, "Gallery")
+                }
+            }
+            val catIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_APP_GALLERY)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(catIntent); return true to "Gallery" }
         }
 
         val pm = context.packageManager

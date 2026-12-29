@@ -19,6 +19,18 @@ object LocalCommandParser {
         RegexOption.IGNORE_CASE
     )
 
+    private val implicitBoundaryRegex = Regex(
+        """(?<!^)(?<!;\s)(?<!,\s)\s+(?=(?:take\s+(?:a\s+)?screenshot|screen\s*shot|screenshot\s+lo|open\s+(?:the\s+)?[a-z\u0900-\u097F]+|launch\s+[a-z\u0900-\u097F]+|go\s+to\s+(?:the\s+)?[a-z\u0900-\u097F]+|close\s+(?:this\s+)?app|go\s+home|go\s+back|scroll\s+(?:up|down|left|right))\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun normalizeImplicitMulti(text: String): String {
+        // Insert ';' before implicit next-command starters that weren't separated by 'and'/'then'/'phir'/','/';'
+        return text.replace(implicitBoundaryRegex, " ; ")
+            // Clean up any accidental "then ;" / "and ;" / "after that ;" duplicates
+            .replace(Regex("\\b(and\\s+then|after\\s+that|uske\\s+baad|then|and|aur|phir|fir)\\s*;\\s*", RegexOption.IGNORE_CASE), " ; ")
+    }
+
     fun parseMulti(rawInput: String, preferredMode: LanguageMode = LanguageMode.AUTO): List<ParsedCommand> {
         val original = rawInput.trim()
         if (original.isEmpty()) {
@@ -26,7 +38,8 @@ object LocalCommandParser {
         }
 
         val cleaned = stripWakeWord(original)
-        val segments = cleaned.split(multiSplitRegex)
+        val normalized = normalizeImplicitMulti(cleaned)
+        val segments = normalized.split(multiSplitRegex)
             .map { it.replace(leadingFillerRegex, "").trim() }
             .filter { it.isNotBlank() }
 
@@ -376,7 +389,10 @@ object LocalCommandParser {
             return AgentAction.TypeText(it.groupValues[1].trim())
         }
 
-        // Close app
+        // Close app (never match bare stop/chup/bas/ruk jao which only stop speaking!)
+        if (lower in setOf("stop", "stop speaking", "chup", "chup ho jao", "bas", "bas karo", "ruk", "ruk jao", "ruko", "quiet", "silence")) {
+            return null
+        }
         if (Regex("^(close(\\s+this)?\\s+app|close\\s+it|exit\\s+app|app\\s+band(\\s+karo|\\s+kar\\s*do)?|band\\s+karo|ise\\s+band\\s+karo|ऐप\\s+बंद(\\s+करो)?|बंद\\s+करो)$").matches(lower) ||
             Regex("^(.+?)\\s+(?:band\\s+karo|close\\s+karo|बंद\\s+करो)$").matches(original) && !isKnownSettingPhrase(lower)
         ) {
@@ -761,11 +777,11 @@ object LocalCommandParser {
         for (p in patterns) {
             p.find(lower)?.let {
                 val q = it.groupValues[1].trim()
-                if (q.isNotBlank() && q != "time") return AgentAction.Research(q)
+                if (q.isNotBlank() && q != "time") return AgentAction.Research(q, openBrowserToo = true)
             }
         }
         Regex("^(.+?)\\s+(?:के\\s+बारे\\s+में\\s*(?:बताओ|रिसर्च\\s*करो)?|क्या\\s+है)$").find(original)?.let {
-            return AgentAction.Research(it.groupValues[1].trim())
+            return AgentAction.Research(it.groupValues[1].trim(), openBrowserToo = true)
         }
         return null
     }
@@ -792,15 +808,15 @@ object LocalCommandParser {
         Regex("^यूट्यूब\\s+(?:पर|पे|में)\\s+(.+?)\\s+(?:सर्च\\s*करो|खोजो|चलाओ)$").find(original)?.let {
             return AgentAction.BrowseUrl(it.groupValues[1].trim(), youtube = true)
         }
-        // Web search & Google Search -> fetch answer and READ ALOUD!
+        // Web search & Google Search -> open live Google page AND read aloud summary!
         Regex("^(?:google\\s+search|search\\s+google\\s+for|search\\s+on\\s+google|search|google|find\\s+online|search\\s+karo|google\\s+karo|dhundo)\\s+(?:for\\s+|about\\s+)?(.+)$").find(lower)?.let {
             val q = it.groupValues[1]
                 .replace(Regex("\\s+(?:and\\s+(?:read|tell|explain)(?:\\s+it|\\s+me)?|aur\\s+(?:padh|pad|batao)(?:\\s+ke\\s+batao)?|karke\\s+batao)$"), "")
                 .trim()
-            if (q.isNotBlank()) return AgentAction.Research(q, openBrowserToo = false)
+            if (q.isNotBlank()) return AgentAction.Research(q, openBrowserToo = true)
         }
         Regex("^(.+?)\\s+(?:google\\s+par\\s+search\\s+karo|google\\s+pe\\s+search\\s+karo|google\\s+karo|search\\s+karo|search\\s+karke\\s+batao|सर्च\\s*करो|गूगल\\s*सर्च\\s*करो)$").find(original)?.let {
-            return AgentAction.Research(it.groupValues[1].trim(), openBrowserToo = false)
+            return AgentAction.Research(it.groupValues[1].trim(), openBrowserToo = true)
         }
         Regex("^browse\\s+(?:for\\s+)?(.+)$").find(lower)?.let {
             val q = it.groupValues[1].trim()
@@ -810,13 +826,16 @@ object LocalCommandParser {
     }
 
     private fun parseOpenApp(original: String, lower: String): AgentAction? {
-        Regex("^(?:open|launch|start|run)\\s+(.+?)(?:\\s+app)?$").find(lower)?.let {
+        Regex("^(?:open|launch|start|run|go\\s+to)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$").find(lower)?.let {
+            val app = it.groupValues[1].trim()
+            if (app !in setOf("sleep", "bed", "home", "back")) {
+                return AgentAction.OpenApp(app)
+            }
+        }
+        Regex("^(.+?)\\s+(?:app\\s+)?(?:kholo|khol\\s*do|kholdo|open\\s+karo|chalu\\s+karo|par\\s+jao|pe\\s+jao|mein\\s+jao|me\\s+jao)$").find(lower)?.let {
             return AgentAction.OpenApp(it.groupValues[1].trim())
         }
-        Regex("^(.+?)\\s+(?:app\\s+)?(?:kholo|khol\\s*do|kholdo|open\\s+karo|chalu\\s+karo)$").find(lower)?.let {
-            return AgentAction.OpenApp(it.groupValues[1].trim())
-        }
-        Regex("^(.+?)\\s+(?:ऐप\\s+)?(?:खोलो|खोल\\s*दो|ओपन\\s*करो|चालू\\s*करो)$").find(original)?.let {
+        Regex("^(.+?)\\s+(?:ऐप\\s+)?(?:खोलो|खोल\\s*दो|ओपन\\s*करो|चालू\\s*करो|पर\\s*जाओ|में\\s*जाओ)$").find(original)?.let {
             return AgentAction.OpenApp(it.groupValues[1].trim())
         }
         return null

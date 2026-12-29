@@ -340,6 +340,14 @@ class VyomFloatingService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun executeFloatingCommand(command: String) {
+        if (VyomOrchestrator.isEndConversationPhrase(command)) {
+            tts?.stop()
+            isSpeaking = false
+            setOrbVisual("IDLE")
+            showStatus("Stopped — tap orb anytime", autoHideMs = 2000L)
+            VyomWakeWordService.instance?.resumeAfterOverlay()
+            return
+        }
         showStatus("“$command”", autoHideMs = 0L)
         serviceScope.launch {
             val res = orchestrator.handleCommand(command)
@@ -459,12 +467,17 @@ class VyomFloatingService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(text: String, lang: DetectedLanguage) {
+        val persona = prefs.selectedPersona
         val locale = when (lang) {
             DetectedLanguage.HINDI -> Locale("hi", "IN")
             DetectedLanguage.HINGLISH, DetectedLanguage.ENGLISH -> Locale("en", "IN")
         }
         tts?.language = locale
-        val short = if (text.length > 220) text.take(220) else text
+        tts?.setPitch(persona.ttsPitch)
+        tts?.setSpeechRate(persona.ttsRate)
+        val clean = text.replace(Regex("[*#`_]+"), "").replace(Regex("\\s+"), " ").trim()
+        val maxLen = persona.ttsMaxChars
+        val short = if (clean.length > maxLen) clean.take(maxLen) else clean
         tts?.speak(short, TextToSpeech.QUEUE_FLUSH, null, "vyom_float_${System.currentTimeMillis()}")
     }
 
